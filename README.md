@@ -2,13 +2,13 @@
 
 [![Build](https://github.com/ZacWalk/zpilot/actions/workflows/build.yml/badge.svg)](https://github.com/ZacWalk/zpilot/actions/workflows/build.yml)
 
-A gravity-and-thrust cave flyer for Windows, in the spirit of Thrust and XPilot.
-You fly a rocket through tunnels bored into a planet that has been cut in half,
-hauling an orb on a chain that drapes, swings and whips.
+A gravity-and-thrust cave flyer for Windows and Linux, in the spirit of Thrust
+and XPilot. You fly a rocket through tunnels bored into a planet that has been
+cut in half, hauling an orb on a chain that drapes, swings and whips.
 
-![zpilot gameplay: the ship over a cavern cut into the planet, with the flight HUD](docs/screenshot.png)
+![zpilot gameplay: the ship, inside its shield, descending through a cavern cut into the planet, with the flight HUD](docs/screenshot.png)
 
-*A frame from the deterministic gameplay capture.*
+*The first planet's cavern, flown through the game's agent session.*
 
 ## The game
 
@@ -41,53 +41,68 @@ in-game manual shows that set), and the mouse buttons fire and tractor.
 
 <kbd>R</kbd> restarts the planet, <kbd>P</kbd> pauses, <kbd>Esc</kbd> steps
 back towards the star map, <kbd>F1</kbd> shows the manual, <kbd>F3</kbd> mutes,
-<kbd>F11</kbd> toggles fullscreen and <kbd>F12</kbd> saves a screenshot.
+<kbd>F11</kbd> toggles fullscreen and <kbd>F12</kbd> saves a screenshot,
+`zpilot_<time>.png`, in the folder the game runs from.
+
+Progress is saved in `%APPDATA%\zpilot\profile.dat` on Windows and in
+`zpilot/profile.dat` under `$XDG_CONFIG_HOME` (`~/.config`) on Linux. Without
+one, the game reads the `profile.dat` of a `z-pilot` folder in the same place,
+leaves it untouched and saves to the `zpilot` folder; a `zpilot` profile always
+takes precedence, even one that cannot be read. `zpilot -profile:<folder>`
+keeps the progress and the window's settings in that folder instead.
 
 ## Building
 
-Windows, C++20, Python 3.9+. Requires Visual Studio with the Desktop C++
+C++20 and Python 3.9+. On Windows it requires Visual Studio with the Desktop C++
 workload; the vendored [dd](https://github.com/ZacWalk/dd) runtime locates it and
 uses the CMake and Ninja that ship with it.
 
 ```powershell
-.\dd.ps1 build                # both configurations
-.\dd.ps1 test --label zpilot  # unit checks and the scripted capture, in both configurations
-.\dd.ps1 test --label headless # the same gate, with genuinely hidden gameplay capture
-.\dd.ps1 launch               # build Release, then start the game
+.\dd.ps1 build                  # both configurations
+.\dd.ps1 test --label headless  # the gate, in both; --label zpilot runs the same tests
+.\dd.ps1 run                    # build Release, then wait for the game to exit
 ```
 
-The executable is `zpilot.exe`, in `build\release` or `build\debug`.
+The executable is `zpilot.exe`, in `build\release` or `build\debug`. dd's GUI
+targets are Windows-only, so Linux - which needs GCC 13, CMake, Ninja,
+PowerShell 7 for the capture check and the development packages of
+libdesktop's Linux backend, which
+[.github/workflows/build.yml](.github/workflows/build.yml) installs - uses the
+CMake presets:
 
-Both labels run the full three-act script through the game's real window and
-renderer: 1,701 steps and frames, all 15 reference screenshots, mode/planet
-checks and save-profile isolation. The explicit `--capture-headless` mode draws
-into an offscreen native window that is never shown on a monitor or activated,
-and prints its results to the console. `-capture` remains an interactive,
-visible capture mode.
-Each checked capture gets a fresh `build\<config>\captures\run-*\shots`
-directory; previous captures are retained.
+```bash
+cmake --preset linux-release && cmake --build --preset linux-release
+ctest --preset linux-release      # the gate
+./build/linux-release/zpilot      # play
+```
 
-Test presets show passing output and the actual check/frame counts. After
-building the updated executable, rerun with
-`ctest --preset debug -L headless -V --no-tests=error` (or `release`).
-The capture script redirects and drains both streams and awaits the GUI
-executable; direct invocations must likewise be piped or explicitly awaited.
+The gate runs the unit checks and `--capture-headless`: the whole three-act
+script - 1,701 frames, 15 reference screenshots each checked for its screen and
+planet, and a save file and settings kept apart from the player's - in a native
+window that never shows or takes the keyboard, on Linux SDL's offscreen video
+driver and dummy audio device. Each run keeps its shots in a fresh
+`build\<config>\captures\run-*\shots`; `-capture` is the visible variant. The
+gate also runs `zpilot-agent`, libdesktop's smoke test of the game's agent
+session, and `zpilot_profile`, which flies a session with `-profile:`.
+`ctest --preset debug -L headless -V --no-tests=error` reruns it
+without building (`release`, `linux-debug`, `linux-release`). Run directly, the
+GUI executable has to be piped or awaited, as the capture script does.
 
-Progress is saved in `%APPDATA%\zpilot\profile.dat`. When that file does not
-exist, the game reads `%APPDATA%\z-pilot\profile.dat` instead and leaves it
-untouched; the next save goes to the `zpilot` folder. A `zpilot` profile always
-takes precedence, even one that cannot be read. The scripted capture keeps its
-own profile beside its screenshots and never reads or writes the player's.
+`zpilot -mcp` serves the game's window to an agent - a test, or a model working
+for you - as every libdesktop application does
+([libdesktop's docs/agent.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/agent.md)):
+out of sight and muted (<kbd>F3</kbd> unmutes) unless `-mcp-ui:visible` asks for
+the window, with `ui_state` describing the screen, the planet and the flight. A
+session starts from your progress but saves none of it, unless
+`-profile:<folder>` gives it a record of its own.
 
-### Procedural desktop icon
-
-The build rasterises `tools\generate_icon.py` into its own generated ICO resource:
-a continuous rocket hull, engine flame and chained orb. No artwork is checked in
-or loaded beside the game. It uses Python's standard library and the vendored
-`tools\iconlib.py`, with no font, graphics package or sibling import.
-For a standalone export, run
-`python tools\generate_icon.py --output tmp\zpilot.ico`; append `--check` to verify
-it, or use `--output tmp\icon-128.png --size 128` for another size.
+The build rasterises `tools\generate_icon.py` - a rocket hull, engine flame and
+chained orb - into the game's icon: an ICO resource on Windows, and on Linux a
+bitmap the window shows under X11 (Wayland takes an icon from a desktop
+launcher, which the game does not install). No artwork is checked in, and the
+script needs only Python's standard library and the vendored `tools\iconlib.py`.
+`python tools\generate_icon.py --output tmp\zpilot.ico` exports it, `--check`
+verifies it, and `--output tmp\icon-128.png --size 128` writes another size.
 
 ## Documentation
 

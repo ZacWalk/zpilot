@@ -65,37 +65,39 @@ namespace zp
 		}
 		stream_->set_volume(1.0f);
 
-		running_.store(true);
-		thread_ = std::thread(&Synth::ThreadEntry, this);
+		thread_ = platform::start_thread("zpilot audio", [this](platform::worker_thread& self) { ThreadLoop(self); });
+		if (!thread_)
+		{
+			stream_->stop();
+			stream_.reset();
+			platform::sound_shutdown();
+			return false;
+		}
 		return true;
 	}
 
 	void Synth::Shutdown()
 	{
-		if (running_.exchange(false))
-		{
-			if (thread_.joinable()) thread_.join();
-		}
+		if (thread_) thread_->stop();
+		thread_.reset();
 		if (stream_) stream_->stop();
 		stream_.reset();
 		platform::sound_shutdown();
 	}
 
-	void Synth::ThreadEntry(Synth* s)
+	void Synth::ThreadLoop(platform::worker_thread& self)
 	{
-		s->ThreadLoop();
-	}
+		// Woken only to stop, so its waits on the stream end with the loop.
+		constexpr std::chrono::milliseconds wait_for_room{100};
 
-	void Synth::ThreadLoop()
-	{
-		while (running_.load())
+		while (!self.stopping())
 		{
 			if (!stream_) break;
 			if (!pendingBlock_)
 			{
 				if (!stream_->can_write())
 				{
-					std::this_thread::sleep_for(std::chrono::milliseconds(2));
+					stream_->wait_for_buffer(self.wake_event(), wait_for_room);
 					continue;
 				}
 				std::vector<float>& blk = blocks_[blockIndex_];
@@ -117,7 +119,7 @@ namespace zp
 			// and fall back to silent gameplay rather than spin or discard audio.
 			if (!stream_->can_write())
 			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+				stream_->wait_for_buffer(self.wake_event(), wait_for_room);
 				continue;
 			}
 			stream_->stop();

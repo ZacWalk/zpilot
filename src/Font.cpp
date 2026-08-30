@@ -63,7 +63,8 @@ namespace zp
 	G(g9, {.1f, .1f, .4f, 0}, {.4f, 0, .8f, 0}, {.8f, 0, 1, .3f}, {1, .3f, 1, .75f}, {1, .75f, .75f, 1},
 	  {.75f, 1, .3f, 1}, {.3f, 1, 0, .75f}, {0, .75f, .3f, .5f}, {.3f, .5f, 1, .5f})
 
-	G(gDot, {.38f, .02f, .62f, .12f})
+	// A short upright bar, as the dots of ! and ? are, so a full stop never reads as a comma.
+	G(gDot, {.5f, .12f, .5f, .02f})
 	G(gComma, {.55f, .14f, .3f, -.12f})
 	G(gColon, {.38f, .62f, .62f, .62f}, {.38f, .18f, .62f, .18f})
 	G(gDash, {.1f, .5f, .9f, .5f})
@@ -94,58 +95,58 @@ namespace zp
 		if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
 		switch (c)
 		{
-		case 'A': return {gA, _countof(gA)};
-		case 'B': return {gB, _countof(gB)};
-		case 'C': return {gC, _countof(gC)};
-		case 'D': return {gD, _countof(gD)};
-		case 'E': return {gE, _countof(gE)};
-		case 'F': return {gF, _countof(gF)};
-		case 'G': return {gG, _countof(gG)};
-		case 'H': return {gH, _countof(gH)};
-		case 'I': return {gI, _countof(gI)};
-		case 'J': return {gJ, _countof(gJ)};
-		case 'K': return {gK, _countof(gK)};
-		case 'L': return {gL, _countof(gL)};
-		case 'M': return {gM, _countof(gM)};
-		case 'N': return {gN, _countof(gN)};
-		case 'O': return {gO, _countof(gO)};
-		case 'P': return {gP, _countof(gP)};
-		case 'Q': return {gQ, _countof(gQ)};
-		case 'R': return {gR, _countof(gR)};
-		case 'S': return {gS, _countof(gS)};
-		case 'T': return {gT, _countof(gT)};
-		case 'U': return {gU, _countof(gU)};
-		case 'V': return {gV, _countof(gV)};
-		case 'W': return {gW, _countof(gW)};
-		case 'X': return {gX, _countof(gX)};
-		case 'Y': return {gY, _countof(gY)};
-		case 'Z': return {gZ, _countof(gZ)};
-		case '0': return {g0, _countof(g0)};
-		case '1': return {g1, _countof(g1)};
-		case '2': return {g2, _countof(g2)};
-		case '3': return {g3, _countof(g3)};
-		case '4': return {g4, _countof(g4)};
-		case '5': return {g5, _countof(g5)};
-		case '6': return {g6, _countof(g6)};
-		case '7': return {g7, _countof(g7)};
-		case '8': return {g8, _countof(g8)};
-		case '9': return {g9, _countof(g9)};
-		case '.': return {gDot, _countof(gDot)};
-		case ',': return {gComma, _countof(gComma)};
-		case ':': return {gColon, _countof(gColon)};
-		case '-': return {gDash, _countof(gDash)};
-		case '+': return {gPlus, _countof(gPlus)};
-		case '/': return {gSlash, _countof(gSlash)};
-		case '!': return {gBang, _countof(gBang)};
-		case '?': return {gQuery, _countof(gQuery)};
-		case '%': return {gPct, _countof(gPct)};
-		case '(': return {gLP, _countof(gLP)};
-		case ')': return {gRP, _countof(gRP)};
-		case '<': return {gLT, _countof(gLT)};
-		case '>': return {gGT, _countof(gGT)};
-		case '*': return {gStar, _countof(gStar)};
-		case '=': return {gEq, _countof(gEq)};
-		case '_': return {gUnd, _countof(gUnd)};
+		case 'A': return {gA, std::size(gA)};
+		case 'B': return {gB, std::size(gB)};
+		case 'C': return {gC, std::size(gC)};
+		case 'D': return {gD, std::size(gD)};
+		case 'E': return {gE, std::size(gE)};
+		case 'F': return {gF, std::size(gF)};
+		case 'G': return {gG, std::size(gG)};
+		case 'H': return {gH, std::size(gH)};
+		case 'I': return {gI, std::size(gI)};
+		case 'J': return {gJ, std::size(gJ)};
+		case 'K': return {gK, std::size(gK)};
+		case 'L': return {gL, std::size(gL)};
+		case 'M': return {gM, std::size(gM)};
+		case 'N': return {gN, std::size(gN)};
+		case 'O': return {gO, std::size(gO)};
+		case 'P': return {gP, std::size(gP)};
+		case 'Q': return {gQ, std::size(gQ)};
+		case 'R': return {gR, std::size(gR)};
+		case 'S': return {gS, std::size(gS)};
+		case 'T': return {gT, std::size(gT)};
+		case 'U': return {gU, std::size(gU)};
+		case 'V': return {gV, std::size(gV)};
+		case 'W': return {gW, std::size(gW)};
+		case 'X': return {gX, std::size(gX)};
+		case 'Y': return {gY, std::size(gY)};
+		case 'Z': return {gZ, std::size(gZ)};
+		case '0': return {g0, std::size(g0)};
+		case '1': return {g1, std::size(g1)};
+		case '2': return {g2, std::size(g2)};
+		case '3': return {g3, std::size(g3)};
+		case '4': return {g4, std::size(g4)};
+		case '5': return {g5, std::size(g5)};
+		case '6': return {g6, std::size(g6)};
+		case '7': return {g7, std::size(g7)};
+		case '8': return {g8, std::size(g8)};
+		case '9': return {g9, std::size(g9)};
+		case '.': return {gDot, std::size(gDot)};
+		case ',': return {gComma, std::size(gComma)};
+		case ':': return {gColon, std::size(gColon)};
+		case '-': return {gDash, std::size(gDash)};
+		case '+': return {gPlus, std::size(gPlus)};
+		case '/': return {gSlash, std::size(gSlash)};
+		case '!': return {gBang, std::size(gBang)};
+		case '?': return {gQuery, std::size(gQuery)};
+		case '%': return {gPct, std::size(gPct)};
+		case '(': return {gLP, std::size(gLP)};
+		case ')': return {gRP, std::size(gRP)};
+		case '<': return {gLT, std::size(gLT)};
+		case '>': return {gGT, std::size(gGT)};
+		case '*': return {gStar, std::size(gStar)};
+		case '=': return {gEq, std::size(gEq)};
+		case '_': return {gUnd, std::size(gUnd)};
 		default: return {nullptr, 0};
 		}
 	}

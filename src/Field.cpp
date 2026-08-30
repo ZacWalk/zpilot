@@ -56,7 +56,8 @@ namespace zp
 		static const char* kSuffix[] = {"",    "",     " I",     " II",    " III",  " IV",
 		                                " IX", " XII", " PRIME", " MINOR", " DEEP", " REACH"};
 		Rng r(s.seed ^ 0xA53F27C1u);
-		sprintf_s(s.name, "%s%s%s", kHead[r.next() % 16], kTail[r.next() % 14], kSuffix[r.next() % 12]);
+		std::snprintf(s.name, sizeof(s.name), "%s%s%s", kHead[r.next() % 16], kTail[r.next() % 14],
+		              kSuffix[r.next() % 12]);
 	}
 
 	LevelSpec LevelSpec::For(int index)

@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 #include "Common.h"
@@ -83,14 +82,12 @@ namespace zp
 		Voice* Alloc();
 		void Trigger(SfxId id, float pitch, float gain);
 		void StepSequencer();
-		static void ThreadEntry(Synth* s);
-		void ThreadLoop();
+		void ThreadLoop(platform::worker_thread& self);
 
 		platform::audio_stream_ptr stream_;
 		std::vector<int16_t> pcm_;
 
-		std::thread thread_;
-		std::atomic<bool> running_{false};
+		platform::worker_thread_ptr thread_;
 		std::atomic<bool> audioFailed_{false};
 		std::atomic<bool> muted_{false};
 		std::atomic<float> thrust_{0}, tractor_{0}, tension_{0};

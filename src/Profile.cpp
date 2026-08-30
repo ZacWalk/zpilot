@@ -14,10 +14,16 @@ namespace zp
 
 	static core::folder_path g_folder;
 	static core::folder_path g_defaultRootForTests;
+	static bool g_readOnly = false;
 
 	void Profile::UseFolder(const core::folder_path& folder)
 	{
 		g_folder = folder;
+	}
+
+	void Profile::ReadOnly(const bool readOnly)
+	{
+		g_readOnly = readOnly;
 	}
 
 	void Profile::UseDefaultRootForTests(const core::folder_path& root)
@@ -41,7 +47,7 @@ namespace zp
 
 	static void ProfileError(const char* operation, const std::string_view detail)
 	{
-		std::string message = "zpilot: profile ";
+		std::string message = "profile ";
 		message += operation;
 		message += " failed";
 		if (!detail.empty())
@@ -50,7 +56,7 @@ namespace zp
 			message += detail;
 			message += ')';
 		}
-		core::trace(message);
+		core::log("zpilot", message);
 	}
 
 	static bool ProfilePath(core::file_path* out, const bool legacy = false)
@@ -158,6 +164,7 @@ namespace zp
 
 	void Profile::Save() const
 	{
+		if (g_readOnly) return;
 		core::file_path path;
 		if (!ProfilePath(&path)) return;
 
@@ -185,27 +192,8 @@ namespace zp
 		write_u32(kPlanetCount);
 		std::memcpy(bytes.data() + offset, rows_, sizeof(rows_));
 
-		const auto opened = platform::create_atomic_file_writer_result(path);
-		if (!opened.success())
-		{
-			ProfileError("staging", opened.result.error_message);
-			return;
-		}
-		const auto writer = opened.writer;
-		const auto written = writer->write(std::span<const uint8_t>(bytes.data(), bytes.size()));
-		if (!written.success())
-		{
-			ProfileError("write", written.error_message);
-			return;
-		}
-		const auto flushed = writer->flush();
-		if (!flushed.success())
-		{
-			ProfileError("flush", flushed.error_message);
-			return;
-		}
-		const auto committed = writer->commit();
-		if (committed.failed()) ProfileError("replacement", committed.error_message);
+		const auto saved = platform::write_file_atomically(path, bytes);
+		if (!saved) ProfileError("save", saved.error_message);
 	}
 
 	bool Profile::Submit(int planet, int percent, int relics, bool completed)
@@ -254,6 +242,20 @@ namespace zp
 		// Four of seven: enough to prove competence, loose enough that one nasty
 		// planet never becomes a wall.
 		return cleared >= 4;
+	}
+
+	std::optional<std::string> ProfileSwitch(std::string_view argument)
+	{
+		constexpr std::string_view name = "profile";
+		const bool slash = core::windows_path_semantics && argument.starts_with('/');
+		if (!slash && !argument.starts_with('-')) return std::nullopt;
+		argument.remove_prefix(argument.starts_with("--") ? 2 : 1);
+		if (argument.size() < name.size() || core::icmp(argument.substr(0, name.size()), name) != 0)
+			return std::nullopt;
+		argument.remove_prefix(name.size());
+		if (argument.empty()) return std::string();
+		if (argument.front() != ':' && argument.front() != '=') return std::nullopt;
+		return std::string(argument.substr(1));
 	}
 
 } // namespace zp

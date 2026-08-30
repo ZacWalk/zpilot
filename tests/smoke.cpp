@@ -1,14 +1,13 @@
 #include "../src/Profile.h"
 #include <libdesktop/platform.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
-
-#include <windows.h>
 
 #include "../src/Synth.h"
 
@@ -32,8 +31,9 @@ static std::string Read(const fs::path& path)
 
 int main()
 {
-	const auto root = fs::temp_directory_path() / ("zpilot-profile-" + std::to_string(GetCurrentProcessId()) + "-" +
-	                                               std::to_string(GetTickCount64()));
+	const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+	const auto root = fs::temp_directory_path() /
+	                  ("zpilot-profile-" + std::to_string(platform::process_id()) + "-" + std::to_string(ticks));
 	if (!fs::create_directory(root))
 	{
 		std::cerr << "FAIL: could not create an exclusive profile fixture\n";
@@ -116,13 +116,30 @@ int main()
 		Check(Read(currentFile) == "invalid", "an isolated save must not change the new player profile");
 		Check(Read(legacyFile) == original, "an isolated save must not change the old player profile");
 
-		const core::folder_path unicodeFolder(root.string() + "\\capture-\xC3\xA9");
+		const auto unicodeFolder = core::folder_path(root.string()).combine("capture-\xC3\xA9");
 		zp::Profile::UseFolder(unicodeFolder);
 		zp::Profile unicode;
 		unicode.Submit(0, 51, 1, false);
 		unicode.Save();
 		Check(platform::file_attributes(unicodeFolder.combine_file("profile.dat")).exists(),
 		      "shared file paths preserve non-ASCII capture folders");
+
+		const auto session = root / "session";
+		zp::Profile::UseFolder(core::folder_path(session.string()));
+		zp::Profile::ReadOnly(true);
+		zp::Profile flown;
+		flown.Submit(0, 64, 1, true);
+		flown.Save();
+		zp::Profile::ReadOnly(false);
+		Check(!fs::exists(session), "a read-only record saves nothing");
+
+		Check(zp::ProfileSwitch("-profile:pilot") == "pilot" && zp::ProfileSwitch("--PROFILE=pilot") == "pilot",
+		      "-profile names its folder after : or =, in any case");
+		Check(zp::ProfileSwitch("-profile:") == "" && zp::ProfileSwitch("-profile") == "",
+		      "a -profile without a folder names none");
+		Check(!zp::ProfileSwitch("-profiles:pilot") && !zp::ProfileSwitch("profile:pilot") &&
+		          !zp::ProfileSwitch("-mcp"),
+		      "other arguments name no profile");
 
 		zp::Profile::UseFolder({});
 		fs::remove(currentFile);
@@ -148,6 +165,7 @@ int main()
 		result = 1;
 	}
 	zp::Profile::UseFolder({});
+	zp::Profile::ReadOnly(false);
 	zp::Profile::UseDefaultRootForTests({});
 	std::error_code cleanupError;
 	fs::remove_all(root, cleanupError);

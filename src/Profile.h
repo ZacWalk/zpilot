@@ -5,6 +5,10 @@
 #include "Common.h"
 #include <libdesktop/platform.h>
 
+#include <optional>
+#include <string>
+#include <string_view>
+
 namespace zp
 {
 
@@ -34,9 +38,13 @@ namespace zp
 	{
 	public:
 		// Keeps the record in `folder` instead of the shared roaming
-		// application-data zpilot folder. The scripted capture flies real runs,
-		// and they must not land in the player's log.
+		// application-data zpilot folder: the one -profile names, or the
+		// capture's, whose real runs must not land in the player's log.
 		static void UseFolder(const core::folder_path& folder);
+		// Reads the record but never saves it: an agent's session with no
+		// profile of its own keeps what it flies until it ends, and the player's
+		// next start finds their record as they left it.
+		static void ReadOnly(bool readOnly);
 		// Isolated fixture root for the profile migration suite; production leaves
 		// this empty and uses platform::known_path(roaming_app_data).
 		static void UseDefaultRootForTests(const core::folder_path& root);
@@ -62,5 +70,10 @@ namespace zp
 	};
 
 	int MedalFor(int percent);
+
+	// The folder a -profile:<folder> argument names (--profile, /profile on
+	// Windows and = for : too), empty where it names none; nothing for any
+	// other argument.
+	std::optional<std::string> ProfileSwitch(std::string_view argument);
 
 } // namespace zp

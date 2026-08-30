@@ -10,6 +10,11 @@
 #include "Renderer.h"
 #include "Synth.h"
 
+namespace core::json
+{
+	class writer;
+}
+
 namespace zp
 {
 
@@ -173,6 +178,8 @@ namespace zp
 		bool WantsQuit() const { return quit_; }
 		Mode CurrentMode() const { return mode_; } // the scripted capture checks its shots against these
 		int CurrentPlanet() const { return spec_.index; }
+		// What the screen shows, for an agent's ui_state: into an open object, and as text.
+		std::string Describe(core::json::writer& json) const;
 
 	private:
 		void StartPlanet(int index);
@@ -211,6 +218,8 @@ namespace zp
 		void ShieldHit(float cost, Vec2 at, bool hard);
 		void KillShip(const char* reason);
 		void Message(const char* text, float seconds);
+		// The HUD's objective line: what to do next on this planet.
+		const char* Objective() const;
 		void FinishRun(bool completed);
 		void Grade();
 		// The rubric, live. Answers "what would I score if I got out right now", so

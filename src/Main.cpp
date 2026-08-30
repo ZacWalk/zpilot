@@ -3,24 +3,16 @@
 #include "Game.h"
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include <libdesktop/platform.h>
 #include <libdesktop/ui.h>
 #include <libdesktop/ui/shell.h>
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-#include <dwmapi.h>
 
 using namespace zp;
 
@@ -52,6 +44,8 @@ namespace
 
 	constexpr int kWrongShotExit = 100;
 	constexpr int kDeepPlanet = 3;
+	// The capture runs frames 0 to 1700, the last shot five frames before its end.
+	constexpr int kCaptureFrames = 1701;
 	// The game steps in sixtieths of a second, in play and in the capture.
 	constexpr double kStepsPerSecond = 60.0;
 	// Capture shots are this size whatever the window or the screen's scale, so
@@ -105,6 +99,17 @@ namespace
 		return false;
 	}
 
+	// A folder named on the command line, in full: a relative one is found from where the game runs.
+	core::folder_path FullFolder(const std::string_view named)
+	{
+		std::error_code error;
+		const auto full = std::filesystem::absolute(std::filesystem::path(std::u8string(named.begin(), named.end())),
+		                                            error);
+		if (error) return platform::current_directory().combine(named);
+		const auto utf8 = full.lexically_normal().u8string();
+		return core::folder_path(std::string(utf8.begin(), utf8.end()));
+	}
+
 	class Application final : public ui::shell
 	{
 	public:
@@ -123,6 +128,40 @@ namespace
 			return options;
 		}
 
+		// -mcp serves the window to an agent, out of sight unless -mcp-ui:visible asks for it, and -tool: calls one
+		// of its tools. -profile:<folder> keeps the settings and the pilot's record in that folder instead of the
+		// player's own.
+		bool parse_command_line(const std::string_view command_line) override
+		{
+			const auto arguments = platform::command_line_arguments();
+			for (size_t i = 1; i < arguments.size(); ++i)
+			{
+				const auto folder = ProfileSwitch(arguments[i]);
+				if (!folder) continue;
+				if (folder->empty())
+				{
+					// No window opens: the run ends at once, as a console run does, with the reason on stderr.
+					profileRefused_ = true;
+					return true;
+				}
+				profile_ = FullFolder(*folder);
+			}
+			if (!profile_.is_empty()) platform::use_settings_folder(profile_);
+			return serve_agent(command_line);
+		}
+
+		int run_console_mode() override
+		{
+			if (!profileRefused_) return shell::run_console_mode();
+			std::fputs("zpilot: -profile names a folder: -profile:<folder>.\n", stderr);
+			return 2;
+		}
+
+		std::string agent_view(core::json::writer& json, size_t) override
+		{
+			return ready_ ? game_.Describe(json) : std::string();
+		}
+
 		bool init(const std::string_view command_line) override
 		{
 			hiddenCapture_ = HasParam(command_line, "--capture-headless") ||
@@ -131,7 +170,7 @@ namespace
 			// A capture never moves the player's window placement, and the headless
 			// one paints a real window that never appears or takes the keyboard.
 			initial_options().remember_placement = !capture_;
-			initial_options().offscreen = hiddenCapture_;
+			if (hiddenCapture_) initial_options().offscreen = true;
 			if (capture_)
 			{
 				if (!PrepareCaptureProfile())
@@ -142,7 +181,10 @@ namespace
 			}
 			else
 			{
-				Profile::UseFolder({});
+				// An agent's session reads the player's record but saves nothing to it, as libdesktop keeps a
+				// session's settings, unless -profile gave it a record of its own.
+				Profile::UseFolder(profile_);
+				Profile::ReadOnly(profile_.is_empty() && agent() != nullptr);
 			}
 			if (!shell::init(command_line))
 			{
@@ -162,10 +204,10 @@ namespace
 					dc.draw_rect(bounds, core::color(0, 0, 0, 1));
 					return;
 				}
-				const double start = platform::monotonic_seconds();
+				const double start = core::now();
 				game_.Draw(dc, bounds);
 				if (shooting_) return;
-				const double ms = (platform::monotonic_seconds() - start) * 1000.0;
+				const double ms = (core::now() - start) * 1000.0;
 				drawMs_ += ms;
 				drawPeakMs_ = std::max(drawPeakMs_, ms);
 				++draws_;
@@ -180,8 +222,10 @@ namespace
 				quit(1);
 				return false;
 			}
-			if (hiddenCapture_) synth_.SetMuted(true);
-			if (!synth_.Init()) core::trace("zpilot: audio unavailable, continuing silently");
+			// A window nobody sees is not heard either - the headless capture's, or
+			// an agent's session's out of sight, which F3 unmutes.
+			if (options().offscreen) synth_.SetMuted(true);
+			if (!synth_.Init()) core::log("zpilot", "audio unavailable, continuing silently");
 			if (!game_.Init(&synth_, &input_))
 			{
 				Fail("game initialisation failed");
@@ -193,7 +237,12 @@ namespace
 			return true;
 		}
 
-		void step(const double seconds) override { Advance(seconds); }
+		void step(const double seconds) override
+		{
+			Advance(seconds);
+			// A capture's shots of a frame are taken once its step has run.
+			if (capture_) Shoot(captureFrame_);
+		}
 
 		bool key(const char32_t key, const platform::key_state keys) override
 		{
@@ -201,31 +250,21 @@ namespace
 			return !keys.alt && Input::KeyFor(key) != KEY_COUNT;
 		}
 
-		// The pointer's buttons are keys like any other: fire and tractor.
-		void on_mouse_left_button_down(const core::pointi loc, const platform::key_state keys) override
+		// The pointer's buttons are keys like any other: fire and tractor. A double click's second press is a press.
+		void on_pointer_down(const platform::pointer_event& e) override
 		{
-			shell::on_mouse_left_button_down(loc, keys);
-			this->keys().down(kPointerFire);
+			shell::on_pointer_down(e);
+			SetPointerKey(e.button, true);
 		}
-		void on_mouse_left_button_double_click(const core::pointi loc, const platform::key_state keys) override
+		void on_double_click(const platform::pointer_event& e) override
 		{
-			shell::on_mouse_left_button_double_click(loc, keys);
-			this->keys().down(kPointerFire);
+			shell::on_double_click(e);
+			SetPointerKey(e.button, true);
 		}
-		void on_mouse_left_button_up(const core::pointi loc, const platform::key_state keys) override
+		void on_pointer_up(const platform::pointer_event& e) override
 		{
-			shell::on_mouse_left_button_up(loc, keys);
-			this->keys().up(kPointerFire);
-		}
-		void on_mouse_right_button_down(const core::pointi loc, const platform::key_state keys) override
-		{
-			shell::on_mouse_right_button_down(loc, keys);
-			this->keys().down(kPointerTractor);
-		}
-		void on_mouse_right_button_up(const core::pointi loc, const platform::key_state keys) override
-		{
-			shell::on_mouse_right_button_up(loc, keys);
-			this->keys().up(kPointerTractor);
+			shell::on_pointer_up(e);
+			SetPointerKey(e.button, false);
 		}
 
 		// Steps stand still while minimized, so the engine and the beam must not
@@ -241,7 +280,7 @@ namespace
 			if (!capture_)
 			{
 				const int result = shell::main_loop();
-				if (synth_.AudioFailed()) core::trace("zpilot: audio stream failed, continuing silently");
+				if (synth_.AudioFailed()) core::log("zpilot", "audio stream failed, continuing silently");
 				return result;
 			}
 			return RunCapture();
@@ -252,38 +291,20 @@ namespace
 			ready_ = false;
 			synth_.Shutdown();
 			Profile::UseFolder({});
+			Profile::ReadOnly(false);
 		}
 
 	private:
 		void Fail(std::string message)
 		{
 			if (startupError_.empty()) startupError_ = std::move(message);
-			core::trace("zpilot: " + startupError_);
+			core::log("zpilot", startupError_);
 			if (capture_) platform::write_stdout("FAIL zpilot: " + startupError_ + "\n");
 		}
 
-		HWND NativeWindow() const
-		{
-			try
-			{
-				return std::any_cast<HWND>(frame()->handle());
-			}
-			catch (const std::bad_any_cast&)
-			{
-				return nullptr;
-			}
-		}
-
-		// The offscreen window is shown so that it paints, but cloaked from the
-		// desktop by the application, and never focused or brought to the front.
-		bool OffscreenVerified() const
-		{
-			const HWND native = NativeWindow();
-			DWORD cloaked = 0;
-			return native && !frame()->has_focus() && GetForegroundWindow() != native &&
-			       SUCCEEDED(DwmGetWindowAttribute(native, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
-			       (cloaked & DWM_CLOAKED_APP) != 0;
-		}
+		// The offscreen window is shown so that it paints, but kept from the desktop by the application, and never
+		// focused or brought to the front.
+		bool OffscreenVerified() const { return !frame()->has_focus() && ui::is_hidden_from_desktop(frame()); }
 
 		// The camera frames the shots' shape in a capture and the window's in play.
 		void SyncView()
@@ -300,7 +321,7 @@ namespace
 			if (game_.TakeFullscreenRequest())
 			{
 				fullscreen_ = !fullscreen_;
-				frame()->full_screen(fullscreen_);
+				window()->full_screen(fullscreen_);
 			}
 			if (game_.TakeScreenshotRequest())
 			{
@@ -334,17 +355,23 @@ namespace
 			else keys().up(Input::Code(key));
 		}
 
-		// The capture must exercise the same native message path as a player's tap.
+		// The left button fires and the right holds the tractor; the others are not the game's.
+		void SetPointerKey(const platform::pointer_button button, const bool down)
+		{
+			const char32_t code = button == platform::pointer_button::left    ? kPointerFire
+			                      : button == platform::pointer_button::right ? kPointerTractor
+			                                                                  : 0;
+			if (code == 0) return;
+			if (down) keys().down(code);
+			else keys().up(code);
+		}
+
+		// The capture must exercise the same native event path as a player's tap: both edges are queued on the window
+		// as the system queues a keyboard's.
 		bool QueueTap(const Key key)
 		{
-			const HWND native = NativeWindow();
 			const char32_t code = Input::Code(key);
-			if (!native || code == 0) return false;
-			constexpr LPARAM key_down_data = 1;
-			constexpr LPARAM key_up_data = key_down_data | (static_cast<LPARAM>(1) << 30) |
-			                               (static_cast<LPARAM>(1) << 31);
-			return PostMessageW(native, WM_KEYDOWN, static_cast<WPARAM>(code), key_down_data) != FALSE &&
-			       PostMessageW(native, WM_KEYUP, static_cast<WPARAM>(code), key_up_data) != FALSE;
+			return code != 0 && ui::post_key(frame(), code, true) && ui::post_key(frame(), code, false);
 		}
 
 		bool PrepareCaptureProfile()
@@ -393,101 +420,111 @@ namespace
 		int RunCapture()
 		{
 			synth_.SetMuted(true);
-			int wrongShot = -1;
-			int rendered = 0;
-			int shots = 0;
-			double shotMs = 0.0;
 			if (hiddenCapture_) platform::write_stdout("capture: hidden window verified\n");
-			for (int frame = 0; frame <= 1700; ++frame)
+			const int rendered = run_steps(kCaptureFrames, [this](const int frame)
 			{
-				if (!platform::pump_events()) break;
-				if (hiddenCapture_ && !OffscreenVerified())
-				{
-					Fail("headless capture window appeared or took focus");
-					return 1;
-				}
-				bool queuedTap = false;
-				for (const Tap& tap : kTaps)
-				{
-					if (tap.frame != frame) continue;
-					if (!QueueTap(tap.key))
-					{
-						Fail("native capture tap could not be queued");
-						return 1;
-					}
-					queuedTap = true;
-				}
-				if (queuedTap && !platform::pump_events()) return 1;
-				for (const Beat& beat : kScript)
-					if (beat.frame == frame) SetKey(beat.key, beat.down);
-
-				if (frame > 235 && frame < 915)
-				{
-					SetKey(KEY_UP, (frame % 46) < 13);
-					SetKey(KEY_DOWN, (frame % 46) > 30 && (frame % 46) < 36);
-					SetKey(KEY_FIRE, (frame % 150) < 8);
-					const int c = frame % 260;
-					SetKey(KEY_LEFT, c > 200 && c < 213);
-					SetKey(KEY_RIGHT, c > 90 && c < 103);
-				}
-				if (frame > 1110 && frame < 1300)
-				{
-					SetKey(KEY_UP, (frame % 46) < 15);
-					SetKey(KEY_DOWN, (frame % 46) > 32 && (frame % 46) < 38);
-					SetKey(KEY_FIRE, (frame % 110) < 8);
-					const int c = frame % 300;
-					SetKey(KEY_LEFT, c > 230 && c < 244);
-					SetKey(KEY_RIGHT, c > 100 && c < 114);
-				}
-				if (frame >= 1300 && frame < 1430)
-				{
-					SetKey(KEY_UP, false);
-					SetKey(KEY_DOWN, false);
-					SetKey(KEY_FIRE, false);
-					SetKey(KEY_LEFT, false);
-					SetKey(KEY_RIGHT, false);
-				}
-				if (frame >= 1430) SetKey(KEY_UP, true);
-
-				Advance(1.0 / kStepsPerSecond);
-				keys().next_step();
-				++rendered;
-				for (int i = 0; i < (int)std::size(kShots); ++i)
-				{
-					const Shot& shot = kShots[i];
-					if (shot.frame != frame) continue;
-					const double start = platform::monotonic_seconds();
-					if (!SaveFrame(std::filesystem::path(shot.name), kShotExtent))
-					{
-						Fail(std::format("screenshot publication failed at frame {}", frame));
-						return 1;
-					}
-					shotMs += (platform::monotonic_seconds() - start) * 1000.0;
-					const bool wrong = game_.CurrentMode() != shot.mode ||
-					                   (shot.planet >= 0 && game_.CurrentPlanet() != shot.planet);
-					++shots;
-					platform::write_stdout(std::format("capture: frame {} mode {} planet {} {}\n", frame,
-					                                   static_cast<int>(game_.CurrentMode()), game_.CurrentPlanet(),
-					                                   wrong ? "FAIL" : "PASS"));
-					if (wrongShot < 0 && wrong) wrongShot = i;
-				}
-				present();
-			}
-			if (synth_.AudioFailed()) core::trace("zpilot: audio stream failed, continuing silently");
+				captureFailed_ = captureFailed_ || !ScriptFrame(frame);
+				return !captureFailed_;
+			});
+			if (captureFailed_) return 1;
+			if (synth_.AudioFailed()) core::log("zpilot", "audio stream failed, continuing silently");
 			platform::write_stdout(std::format("capture: {} frames rendered, {} screenshots, states {}\n", rendered,
-			                                   shots, wrongShot < 0 ? "PASS" : "FAIL"));
+			                                   shots_, wrongShot_ < 0 ? "PASS" : "FAIL"));
 			// What a frame costs to draw on the window's renderer, and a shot on the
 			// software one, encoding included.
 			platform::write_stdout(
 				std::format("capture: {} window frames drawn, mean {:.2f} ms, peak {:.2f} ms; shots {:.0f} ms each\n",
-			                draws_, draws_ ? drawMs_ / draws_ : 0.0, drawPeakMs_, shots ? shotMs / shots : 0.0));
-			if (rendered != 1701 || shots != std::size(kShots)) return 1;
-			return wrongShot < 0 ? 0 : kWrongShotExit + wrongShot;
+			                draws_, draws_ ? drawMs_ / draws_ : 0.0, drawPeakMs_, shots_ ? shotMs_ / shots_ : 0.0));
+			if (rendered != kCaptureFrames || shots_ != (int)std::size(kShots)) return 1;
+			return wrongShot_ < 0 ? 0 : kWrongShotExit + wrongShot_;
+		}
+
+		// Before the frame's step: the window is still out of sight, the frame's taps
+		// have arrived and the script's keys are held or let go. False ends the capture.
+		bool ScriptFrame(const int frame)
+		{
+			if (hiddenCapture_ && !OffscreenVerified())
+			{
+				Fail("headless capture window appeared or took focus");
+				return false;
+			}
+			bool queuedTap = false;
+			for (const Tap& tap : kTaps)
+			{
+				if (tap.frame != frame) continue;
+				if (!QueueTap(tap.key))
+				{
+					Fail("native capture tap could not be queued");
+					return false;
+				}
+				queuedTap = true;
+			}
+			if (queuedTap && !platform::pump_events()) return false;
+			for (const Beat& beat : kScript)
+				if (beat.frame == frame) SetKey(beat.key, beat.down);
+
+			if (frame > 235 && frame < 915)
+			{
+				SetKey(KEY_UP, (frame % 46) < 13);
+				SetKey(KEY_DOWN, (frame % 46) > 30 && (frame % 46) < 36);
+				SetKey(KEY_FIRE, (frame % 150) < 8);
+				const int c = frame % 260;
+				SetKey(KEY_LEFT, c > 200 && c < 213);
+				SetKey(KEY_RIGHT, c > 90 && c < 103);
+			}
+			if (frame > 1110 && frame < 1300)
+			{
+				SetKey(KEY_UP, (frame % 46) < 15);
+				SetKey(KEY_DOWN, (frame % 46) > 32 && (frame % 46) < 38);
+				SetKey(KEY_FIRE, (frame % 110) < 8);
+				const int c = frame % 300;
+				SetKey(KEY_LEFT, c > 230 && c < 244);
+				SetKey(KEY_RIGHT, c > 100 && c < 114);
+			}
+			if (frame >= 1300 && frame < 1430)
+			{
+				SetKey(KEY_UP, false);
+				SetKey(KEY_DOWN, false);
+				SetKey(KEY_FIRE, false);
+				SetKey(KEY_LEFT, false);
+				SetKey(KEY_RIGHT, false);
+			}
+			if (frame >= 1430) SetKey(KEY_UP, true);
+			captureFrame_ = frame;
+			return true;
+		}
+
+		// The frame's shots, each checked against the screen and planet kShots names for it.
+		void Shoot(const int frame)
+		{
+			for (int i = 0; i < (int)std::size(kShots); ++i)
+			{
+				const Shot& shot = kShots[i];
+				if (shot.frame != frame) continue;
+				const double start = core::now();
+				if (!SaveFrame(std::filesystem::path(shot.name), kShotExtent))
+				{
+					Fail(std::format("screenshot publication failed at frame {}", frame));
+					captureFailed_ = true;
+					return;
+				}
+				shotMs_ += (core::now() - start) * 1000.0;
+				const bool wrong = game_.CurrentMode() != shot.mode ||
+				                   (shot.planet >= 0 && game_.CurrentPlanet() != shot.planet);
+				++shots_;
+				platform::write_stdout(std::format("capture: frame {} mode {} planet {} {}\n", frame,
+				                                   static_cast<int>(game_.CurrentMode()), game_.CurrentPlanet(),
+				                                   wrong ? "FAIL" : "PASS"));
+				if (wrongShot_ < 0 && wrong) wrongShot_ = i;
+			}
 		}
 
 		Synth synth_;
 		Input input_;
 		Game game_;
+		// The folder -profile names, empty for the player's own; a -profile naming none ends the run.
+		core::folder_path profile_;
+		bool profileRefused_ = false;
 		bool capture_ = false;
 		bool hiddenCapture_ = false;
 		bool ready_ = false;
@@ -497,6 +534,13 @@ namespace
 		double drawMs_ = 0.0;
 		double drawPeakMs_ = 0.0;
 		int draws_ = 0;
+		// The capture's frame the script made ready for the step, what its shots
+		// came to, and whether a check or a shot ended it.
+		int captureFrame_ = 0;
+		int shots_ = 0;
+		int wrongShot_ = -1;
+		double shotMs_ = 0.0;
+		bool captureFailed_ = false;
 	};
 
 } // namespace
