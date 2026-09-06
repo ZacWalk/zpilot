@@ -2,5 +2,4 @@ build/
 *.user
 *.suo
 .vs/
-/.dd/state/
 /tmp/

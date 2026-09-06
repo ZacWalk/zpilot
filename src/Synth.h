@@ -7,30 +7,12 @@
 #include <mutex>
 #include <vector>
 
+#include "Audio.h"
 #include "Common.h"
 #include <libdesktop/platform.h>
 
 namespace zp
 {
-
-	enum SfxId
-	{
-		SFX_SHOT,
-		SFX_ENEMY_SHOT,
-		SFX_EXPLODE_SMALL,
-		SFX_EXPLODE_BIG,
-		SFX_PICKUP,
-		SFX_LATCH,
-		SFX_UNLATCH,
-		SFX_HULL_HIT,
-		SFX_SHIELD_HIT,
-		SFX_REACTOR_HIT,
-		SFX_ALARM,
-		SFX_TICK,
-		SFX_UI,
-		SFX_LAUNCH,
-		SFX_COUNT
-	};
 
 	// Converts one renderer-independent sample to the shared stream's signed PCM16
 	// contract. The original float mixer clips before rounding, so -1 and +1 map

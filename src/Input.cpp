@@ -8,33 +8,31 @@ namespace zp
 
 		struct Binding
 		{
-			char32_t codes[3] = {};
+			platform::key codes[3] = {};
 			int count = 0;
 		};
 
-		// Read at call time: the platform's key codes are values it fills in, not
-		// constants.
-		Binding BindingFor(const Key key)
+		constexpr Binding BindingFor(const Key key)
 		{
-			namespace keys = platform::keys;
+			using pk = platform::key;
 			switch (key)
 			{
-			case KEY_LEFT: return {{keys::LEFT, 'A'}, 2};
-			case KEY_RIGHT: return {{keys::RIGHT, 'D'}, 2};
-			case KEY_UP: return {{keys::UP, 'W'}, 2};
-			case KEY_DOWN: return {{keys::DOWN, 'S'}, 2};
-			case KEY_FIRE: return {{keys::SPACE, kPointerFire}, 2};
-			case KEY_TRACTOR: return {{keys::SHIFT, 'E', kPointerTractor}, 3};
-			case KEY_SHIELD: return {{keys::CONTROL, 'Q'}, 2};
-			case KEY_SLOW: return {{keys::TAB, 'F'}, 2};
-			case KEY_START: return {{keys::RETURN}, 1};
-			case KEY_PAUSE: return {{'P'}, 1};
-			case KEY_RESTART: return {{'R'}, 1};
-			case KEY_QUIT: return {{keys::ESCAPE}, 1};
-			case KEY_HELP: return {{keys::F1}, 1};
-			case KEY_MUTE: return {{keys::F3}, 1};
-			case KEY_FULLSCREEN: return {{keys::F11}, 1};
-			case KEY_SHOT: return {{keys::F12}, 1};
+			case KEY_LEFT: return {{pk::left, pk::a}, 2};
+			case KEY_RIGHT: return {{pk::right, pk::d}, 2};
+			case KEY_UP: return {{pk::up, pk::w}, 2};
+			case KEY_DOWN: return {{pk::down, pk::s}, 2};
+			case KEY_FIRE: return {{pk::space, kPointerFire}, 2};
+			case KEY_TRACTOR: return {{pk::shift, pk::e, kPointerTractor}, 3};
+			case KEY_SHIELD: return {{pk::control, pk::q}, 2};
+			case KEY_SLOW: return {{pk::tab, pk::f}, 2};
+			case KEY_START: return {{pk::enter}, 1};
+			case KEY_PAUSE: return {{pk::p}, 1};
+			case KEY_RESTART: return {{pk::r}, 1};
+			case KEY_QUIT: return {{pk::escape}, 1};
+			case KEY_HELP: return {{pk::f1}, 1};
+			case KEY_MUTE: return {{pk::f3}, 1};
+			case KEY_FULLSCREEN: return {{pk::f11}, 1};
+			case KEY_SHOT: return {{pk::f12}, 1};
 			default: return {};
 			}
 		}
@@ -57,13 +55,13 @@ namespace zp
 		return false;
 	}
 
-	char32_t Input::Code(const Key k)
+	platform::key Input::Code(const Key k)
 	{
 		const Binding b = BindingFor(k);
-		return b.count > 0 ? b.codes[0] : 0;
+		return b.count > 0 ? b.codes[0] : platform::key::none;
 	}
 
-	Key Input::KeyFor(const char32_t code)
+	Key Input::KeyFor(const platform::key code)
 	{
 		for (int k = 0; k < KEY_COUNT; ++k)
 		{

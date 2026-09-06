@@ -318,6 +318,8 @@ namespace zp
 			// The fourth byte carries no colour: a window has no use for alpha.
 			auto drawn = picture.view();
 			drawn.format = core::pixel_format::bgrx8;
+			static_assert(std::to_underlying(core::pixel_format::bgrx8) ==
+			              std::to_underlying(libfiles::pixel_format::bgrx8));
 			auto encoded = libfiles::encode_png(core::view_as<libfiles::image_view>(drawn), {});
 			if (!encoded)
 			{

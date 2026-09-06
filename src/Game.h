@@ -1,6 +1,7 @@
 // zpilot - gameplay: flight model, rigid body props, turrets, scoring rubric,
 // particle systems, planet select and HUD.
 #pragma once
+#include "Audio.h"
 #include "Field.h"
 #include "Font.h"
 #include "Geometry.h"
@@ -8,7 +9,6 @@
 #include "Physics.h"
 #include "Profile.h"
 #include "Renderer.h"
-#include "Synth.h"
 
 namespace core::json
 {
@@ -161,15 +161,22 @@ namespace zp
 	class Game
 	{
 	public:
-		bool Init(Synth* s, const Input* in);
-		// One fixed step: the keys, the mode, the flight and the sound. Nothing in
-		// it depends on whether or how often the frame is drawn.
+		bool Init(const Input* in);
+		// One fixed step: the keys, the mode, the flight and the sound cues.
+		// Nothing in it depends on whether or how often the frame is drawn or
+		// whether an audio engine is attached.
 		void Step(float dt);
 		// Draws the frame as the last step left it. Changes nothing the next step
 		// reads, so a screenshot can draw it again in between.
 		void Draw(render::draw_context& dc, core::recti bounds);
 		// The window's size, which frames the camera in the steps that follow.
 		void SetView(int width, int height);
+
+		// Audio state and one-shot cues produced by the simulation, drained by the host.
+		void SetMuted(bool muted);
+		bool Muted() const { return audioState_.muted; }
+		const AudioState& Audio() const { return audioState_; }
+		std::vector<AudioEvent> TakeAudioEvents();
 
 		// What the last step asked of the window, each answered once.
 		bool TakeFullscreenRequest();
@@ -180,6 +187,16 @@ namespace zp
 		int CurrentPlanet() const { return spec_.index; }
 		// What the screen shows, for an agent's ui_state: into an open object, and as text.
 		std::string Describe(core::json::writer& json) const;
+		// Full flight telemetry (ship pose, wall clearance, orb, factory, nearby hazards/pickups) for fly_state/fly_step.
+		std::string DescribeTelemetry(core::json::writer& json) const;
+		// All 35 planets with archetype, unlock status and records, for planet_list.
+		std::string DescribePlanets(core::json::writer& json) const;
+		// Launches an unlocked planet (0-based) directly into Playing or Briefing, optionally paused.
+		bool LaunchPlanet(int index, bool briefing, bool pauseAfter);
+		void ReturnToGrid();
+		void SetPaused(bool paused);
+		void SetManual(bool show);
+		void RestartPlanet(bool pauseAfter);
 
 	private:
 		void StartPlanet(int index);
@@ -189,12 +206,15 @@ namespace zp
 		void UpdateRope(float dt);
 		void UpdateProps(float dt);
 		void UpdateBullets(float dt);
+		bool HitPlayerBullet(Bullet& b);
+		bool HitEnemyBullet(Bullet& b);
 		void UpdateTurrets(float dt);
 		void UpdateMines(float dt);
 		void UpdateDrones(float dt);
 		void UpdateParticles(float dt);
 		void UpdateCamera(float dt, float realDt);
 		void UpdateAudio();
+		void EmitAudio(SfxId id, float pitch = 1.0f, float gain = 1.0f, float delay = 0.0f);
 		void UpdateGrid();
 
 		float Aspect() const { return (float)viewW_ / (float)std::max(1, viewH_); }
@@ -239,8 +259,10 @@ namespace zp
 		bool LineOfSight(Vec2 a, Vec2 b) const;
 
 		Renderer r_;
-		Synth* audio_ = nullptr;
 		const Input* win_ = nullptr;
+		static constexpr size_t kMaxAudioEvents = 128;
+		AudioState audioState_;
+		std::vector<AudioEvent> audioEvents_;
 
 		Mode mode_ = Mode::Title;
 		float modeTime_ = 0;

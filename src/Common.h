@@ -4,13 +4,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <string>
 #include <vector>
 
 namespace zp
 {
 
-	constexpr float kPi = 3.14159265358979323846f;
+	constexpr float kPi = std::numbers::pi_v<float>;
 	constexpr float kTau = 6.28318530717958647692f;
 
 	inline float clampf(float v, float a, float b)

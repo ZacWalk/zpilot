@@ -1,6 +1,7 @@
 #include "Field.h"
 
 #include <cstdio>
+#include <numbers>
 #include <utility>
 
 namespace zp
@@ -268,7 +269,7 @@ namespace zp
 			slack[i] = d;
 		}
 
-		const float diag = cell_ * 1.4142136f;
+		const float diag = cell_ * std::numbers::sqrt2_v<float>;
 		auto relax = [&](int x, int y, int ox, int oy, float cost)
 		{
 			size_t a = (size_t)y * nx_ + x;

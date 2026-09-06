@@ -775,7 +775,7 @@ namespace zp
 		// The convex hull of a handful of points, counter clockwise.
 		std::vector<Vec2> ConvexHull(std::vector<Vec2> pts)
 		{
-			std::sort(pts.begin(), pts.end(), [](Vec2 a, Vec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+			std::ranges::sort(pts, [](Vec2 a, Vec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
 			std::vector<Vec2> hull(pts.size() * 2);
 			size_t k = 0;
 			for (size_t pass = 0; pass < 2; ++pass)
