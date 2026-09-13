@@ -3,13 +3,13 @@
   "dependencies": {
     "libdesktop": {
       "url": "https://github.com/ZacWalk/libdesktop.git",
-      "commit": "c89a7a798e6274bc8955a9078e00c3659962d900",
+      "commit": "82a584241c3b817e4151fc4e879e2dfd3308b94c",
       "method": "fetchcontent",
       "sibling": "../libdesktop"
     },
     "libfiles": {
       "url": "https://github.com/ZacWalk/libfiles.git",
-      "commit": "696ffcda0dd25103febe7cc2026621d2a7e5b6c2",
+      "commit": "514f4e6a2cd47c1149a0e3c9308aed10906bf6f8",
       "method": "application",
       "sibling": "../libfiles"
     }
