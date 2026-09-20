@@ -48,7 +48,6 @@ enum
 	ZP_TEXT_CAP = 16384, /* the text of a reply: the description, the planets */
 	ZP_PATH_CAP = 4096,  /* a folder named on the command line */
 	ZP_LINE_CAP = 768,   /* a line written to the console or the log */
-	ZP_ARG_CAP = 64,     /* the arguments the agent's switches are looked for in */
 	ZP_SHOT_W = 1600,    /* a capture's shots are this size whatever the window or the screen's scale */
 	ZP_SHOT_H = 900,
 	ZP_MIN_W = 320,
@@ -403,13 +402,13 @@ static void heard_posted(const ui_view* view, const ui_posted* posted)
 			return;
 		}
 		const zp_record_result* result = (const zp_record_result*)(const void*)posted->payload.p;
-		zp_game_record_saved(&app.game, result->attempt, result->saved != 0, &result->profile);
+		zp_game_record_saved(&app.game, &result->attempt, result->saved != 0, &result->profile);
 	}
 	else if (posted->token == ZP_POST_RECORD_NOTE && posted->payload.len == sizeof(zp_record_note))
 	{
 		zp_record_note note;
 		memcpy(&note, posted->payload.p, sizeof note);
-		zp_game_record_saved(&app.game, note.attempt, note.saved != 0, NULL);
+		zp_game_record_saved(&app.game, &note.attempt, note.saved != 0, NULL);
 	}
 	else if (posted->token == ZP_POST_SHOT && posted->payload.len == sizeof(zp_shot_note))
 	{
@@ -494,21 +493,18 @@ static dd_status show_field(void)
 
 /* ---- Keys and audio -------------------------------------------------------------------------------------------------- */
 
-/* Each step reads what the platform holds down. A press counts where the key was not held at the step before. */
+/* Each step reads what the platform holds down. A press counts where the key was not held at the step before, and not
+   while Alt is held: Alt's chords are the window's, as key_down says. */
 static void sample_keys(void)
 {
+	const bool chord = (pf_modifiers() & PF_MOD_ALT) != 0 || pf_key_down(PF_KEY_ALT);
 	for (uint16_t code = 1; code < ZP_CODE_COUNT; ++code)
 	{
 		if (code == ZP_POINTER_FIRE || code == ZP_POINTER_TRACTOR || zp_input_key_for(code) == ZP_KEY_COUNT)
 		{
 			continue;
 		}
-		const bool held = pf_key_down(code);
-		if (held && !app.keys.platform[code])
-		{
-			app.keys.pressed[code] = true;
-		}
-		app.keys.platform[code] = held;
+		zp_keys_sample(&app.keys, code, pf_key_down(code), chord);
 	}
 }
 
@@ -665,7 +661,7 @@ static void take_record(void)
 	if (!zp_writer_record(&app.writer, &attempt, app.field.view.generation))
 	{
 		log_line("the record was not saved: the writer is stopped or its queue is full");
-		zp_game_record_saved(&app.game, attempt.number, false, NULL);
+		zp_game_record_saved(&app.game, &attempt, false, NULL);
 	}
 }
 
@@ -698,14 +694,21 @@ static void report_refusals(void)
 	fail(line);
 }
 
+/* What the game leaves for the application after any call into it, a step or not: a refusal it made, an attempt it ended for the
+   record, and the sounds it cued. */
+static void settle(void)
+{
+	report_refusals();
+	take_record();
+	flush_audio();
+}
+
 /* One game step: the view, the physics, the audio and the requests the game made. */
 static void advance(void)
 {
 	sync_view();
 	zp_game_step(&app.game, (float)kStepSeconds);
-	report_refusals();
-	take_record();
-	flush_audio();
+	settle();
 	if (zp_game_take_fullscreen_request(&app.game))
 	{
 		app.fullscreen = !app.fullscreen;
@@ -833,6 +836,7 @@ static void tool_planet_start(void* context, ui_agent_call* call)
 	if (text_is(ui_agent_arg_text(call, dd_string_cstr("screen"), dd_string_cstr("")), "grid"))
 	{
 		zp_game_return_to_grid(&app.game);
+		settle();
 		state_changed();
 		reply_telemetry(result);
 		return;
@@ -842,13 +846,14 @@ static void tool_planet_start(void* context, ui_agent_call* call)
 	const bool briefing = arg_flag(call, "briefing", false);
 	const bool pause_after = arg_flag(call, "pause_after", true);
 	const uint32_t refusals = app.game.refusals;
-	if (!zp_game_launch_planet(&app.game, planet - 1, briefing, pause_after))
+	const bool launched = zp_game_launch_planet(&app.game, planet - 1, briefing, pause_after);
+	settle();
+	state_changed();
+	if (!launched)
 	{
 		char message[256];
 		if (app.game.refusals != refusals)
 		{
-			report_refusals();
-			state_changed();
 			snprintf(message, sizeof message, "Planet %d could not be built: out of memory.", (int)planet);
 		}
 		else
@@ -859,7 +864,6 @@ static void tool_planet_start(void* context, ui_agent_call* call)
 		ui_agent_result_fail(result, dd_string_cstr(message));
 		return;
 	}
-	state_changed();
 	reply_telemetry(result);
 }
 
@@ -923,8 +927,6 @@ static void tool_game_control(void* context, ui_agent_call* call)
 	{
 		const bool pause = arg_has(call, "pause") ? arg_flag(call, "pause", true) : true;
 		refused = !zp_game_restart_planet(&app.game, pause);
-		/* A restart while the ship is dying finishes its run first. */
-		take_record();
 	}
 	else if (arg_has(call, "pause"))
 	{
@@ -934,8 +936,7 @@ static void tool_game_control(void* context, ui_agent_call* call)
 	{
 		zp_game_set_manual(&app.game, arg_flag(call, "manual", false));
 	}
-	flush_audio();
-	report_refusals();
+	settle();
 	state_changed();
 	if (refused)
 	{
@@ -1137,6 +1138,7 @@ static void app_stop(void* context)
 {
 	(void)context;
 	save_placement();
+	zp_game_end_mission(&app.game);
 	take_record();
 	app.ready = false;
 	/* The saves and screenshots that wait are written first: the record reaches the disk before the game goes. */
@@ -1326,16 +1328,15 @@ static bool prepare_capture_profile(void)
 /* ---- Entry ----------------------------------------------------------------------------------------------------------- */
 
 /* The agent's switches, read by libdesktop from the command line: whether it asks for a session or a tool, and whether
-   that session's window is shown. */
+   that session's window is shown. Every argument is read, as the platform reads every one: a switch past any count
+   would start a session the game did not know it was in. */
 static void parse_agent_line(int argc, char** argv, ui_agent_command_line* line)
 {
-	dd_string parts[ZP_ARG_CAP];
-	const size_t count = argc < (int)ZP_ARG_CAP ? (size_t)argc : (size_t)ZP_ARG_CAP;
-	for (size_t i = 0; i < count; ++i)
+	memset(line, 0, sizeof *line);
+	for (int i = 0; i < argc; ++i)
 	{
-		parts[i] = dd_string_cstr(argv[i]);
+		(void)ui_agent_command_line_read(line, dd_string_cstr(argv[i]));
 	}
-	ui_agent_command_line_parse(dd_view_string_make(parts, count), line);
 }
 
 static bool agent_wanted(int argc, char** argv)

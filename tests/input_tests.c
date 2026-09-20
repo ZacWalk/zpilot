@@ -81,6 +81,22 @@ static void each_code_drives_its_key(dd_test* t)
 	DD_EXPECT(t, zp_input_key_for('Z') == ZP_KEY_COUNT);
 }
 
+/* A key that goes down while Alt is held is the window's chord: held, never pressed - not even once Alt lets go. */
+static void alt_chord_does_not_press(dd_test* t)
+{
+	zp_keys keys;
+	memset(&keys, 0, sizeof keys);
+	zp_keys_sample(&keys, 'R', true, true);
+	DD_EXPECT(t, !zp_input_pressed(&keys, ZP_KEY_RESTART));
+	zp_keys_next_step(&keys);
+	zp_keys_sample(&keys, 'R', true, false);
+	DD_EXPECT(t, !zp_input_pressed(&keys, ZP_KEY_RESTART) && zp_input_down(&keys, ZP_KEY_RESTART));
+	zp_keys_sample(&keys, 'R', false, false);
+	zp_keys_next_step(&keys);
+	zp_keys_sample(&keys, 'R', true, false);
+	DD_EXPECT(t, zp_input_pressed(&keys, ZP_KEY_RESTART));
+}
+
 static const dd_test_case kInputCases[] = {
 	{"held_key_presses_once", held_key_presses_once},
 	{"tap_between_steps_presses", tap_between_steps_presses},
@@ -88,6 +104,7 @@ static const dd_test_case kInputCases[] = {
 	{"pointer_buttons_are_keys", pointer_buttons_are_keys},
 	{"release_all_lets_every_key_go", release_all_lets_every_key_go},
 	{"each_code_drives_its_key", each_code_drives_its_key},
+	{"alt_chord_does_not_press", alt_chord_does_not_press},
 };
 
 const dd_test_suite zp_input_suite = {"input", kInputCases, sizeof kInputCases / sizeof kInputCases[0]};

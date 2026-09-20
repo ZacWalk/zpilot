@@ -218,8 +218,15 @@ static void cell_pieces(const zp_grid* g, int32_t x, int32_t y, zp_cell* out)
 	cross[3].p = grid_cross_v(g, x, y);
 	cross[3].sides = 8;
 
+	/* A saddle's positive corners join through the cell when the bilinear surface's saddle point, (v0 v2 - v1 v3) /
+	   (v0 + v2 - v1 - v3), is positive: the asymptotic decider, which is what zp_field_sample's interpolation does.
+	   The centre's value is not enough - it can be rock while the saddle point between the lobes is open. With the
+	   in pair positive and the out pair negative, the saddle point is positive when the in pair's product exceeds the
+	   out pair's. */
 	const bool saddle = in[0] == in[2] && in[1] == in[3] && in[0] != in[1];
-	if (saddle && (v[0] + v[1] + v[2] + v[3]) <= 0.0f)
+	const float in_product = in[0] ? v[0] * v[2] : v[1] * v[3];
+	const float out_product = in[0] ? v[1] * v[3] : v[0] * v[2];
+	if (saddle && in_product <= out_product)
 	{
 		for (int32_t k = 0; k < 4; ++k)
 		{

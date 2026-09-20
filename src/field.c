@@ -234,6 +234,94 @@ zp_vec2 zp_field_gradient(const zp_field* f, zp_vec2 p)
 	return zp_v2(dx / (2 * h), dy / (2 * h));
 }
 
+/* The field over one cell is bilinear in the cell's fractions, so along a line through the cell it is a quadratic in the line's
+   parameter t. a, b, c and d are the corners at (0, 0), (1, 0), (0, 1) and (1, 1); the line starts at fraction (fx, fy) and moves
+   (dx, dy) for each unit of t, and the piece is t0 to t1. Its largest value is at an end or at the quadratic's turning point. */
+static bool piece_is_rock(float a, float b, float c, float d, float fx, float fy, float dx, float dy, float t0,
+                          float t1)
+{
+	const float gx = b - a, gy = c - a, gxy = a - b - c + d;
+	const float k0 = a + gx * fx + gy * fy + gxy * fx * fy;
+	const float k1 = gx * dx + gy * dy + gxy * (fx * dy + fy * dx);
+	const float k2 = gxy * dx * dy;
+	float top = zp_maxf(k0 + k1 * t0 + k2 * t0 * t0, k0 + k1 * t1 + k2 * t1 * t1);
+	if (k2 != 0.0f)
+	{
+		const float turn = -k1 / (2.0f * k2);
+		if (turn > t0 && turn < t1)
+		{
+			top = zp_maxf(top, k0 + k1 * turn + k2 * turn * turn);
+		}
+	}
+	return top > 0.0f;
+}
+
+bool zp_field_segment_clear(const zp_field* f, zp_vec2 a, zp_vec2 b)
+{
+	/* Grid units: one unit a cell, from the field's corner. */
+	const zp_vec2 u0 = zp_v2((a.x - f->min.x) / f->cell, (a.y - f->min.y) / f->cell);
+	const zp_vec2 u1 = zp_v2((b.x - f->min.x) / f->cell, (b.y - f->min.y) / f->cell);
+	const zp_vec2 dir = zp_sub2(u1, u0);
+	const float top = (float)(f->ny - 1);
+	float t0 = 0.0f, t1 = 1.0f;
+
+	/* Above the map is open sky, as zp_field_sample reads it, so only the part at or below its top can be rock. */
+	if (u0.y > top && u1.y > top)
+	{
+		return true;
+	}
+	if (u0.y > top)
+	{
+		t0 = (top - u0.y) / dir.y;
+	}
+	else if (u1.y > top)
+	{
+		t1 = (top - u0.y) / dir.y;
+	}
+	const zp_vec2 p0 = zp_add2(u0, zp_mul2(dir, t0)), p1 = zp_add2(u0, zp_mul2(dir, t1));
+	/* Beyond the sides and the floor the field is rock: make_terrain leaves the outermost cells at least 12 deep in it. */
+	const float right = (float)(f->nx - 1);
+	if (p0.x < 0.0f || p1.x < 0.0f || p0.x > right || p1.x > right || p0.y < 0.0f || p1.y < 0.0f)
+	{
+		return false;
+	}
+
+	/* Walk the cells in order. The next crossing of a grid line in x or in y ends each piece; a crossing past the segment's end
+	   is never reached. */
+	const float never = 2.0f;
+	const int32_t step_x = dir.x > 0.0f ? 1 : -1, step_y = dir.y > 0.0f ? 1 : -1;
+	int32_t line_x = dir.x > 0.0f ? (int32_t)floorf(p0.x) + 1 : (int32_t)ceilf(p0.x) - 1;
+	int32_t line_y = dir.y > 0.0f ? (int32_t)floorf(p0.y) + 1 : (int32_t)ceilf(p0.y) - 1;
+	float t = t0;
+	for (;;)
+	{
+		const float tx = dir.x != 0.0f ? ((float)line_x - u0.x) / dir.x : never;
+		const float ty = dir.y != 0.0f ? ((float)line_y - u0.y) / dir.y : never;
+		const float next = zp_maxf(zp_minf(zp_minf(tx, ty), t1), t);
+		const float mid = 0.5f * (t + next);
+		const int32_t cx = zp_mini(f->nx - 2, zp_maxi(0, (int32_t)floorf(u0.x + dir.x * mid)));
+		const int32_t cy = zp_mini(f->ny - 2, zp_maxi(0, (int32_t)floorf(u0.y + dir.y * mid)));
+		if (piece_is_rock(zp_field_at(f, cx, cy), zp_field_at(f, cx + 1, cy), zp_field_at(f, cx, cy + 1),
+		                  zp_field_at(f, cx + 1, cy + 1), u0.x - (float)cx, u0.y - (float)cy, dir.x, dir.y, t, next))
+		{
+			return false;
+		}
+		if (next >= t1)
+		{
+			return true;
+		}
+		if (tx <= next)
+		{
+			line_x += step_x;
+		}
+		if (ty <= next)
+		{
+			line_y += step_y;
+		}
+		t = next;
+	}
+}
+
 bool zp_field_sphere_hit(const zp_field* f, zp_vec2 p, float radius, zp_vec2* normal_out, float* depth_out)
 {
 	float s = zp_field_sample(f, p);
@@ -747,6 +835,91 @@ static bool make_rooms(zp_field* f, dd_arena* arena, const zp_level_spec* spec, 
 
 /* ---- Blueprint ------------------------------------------------------------------------------------------------------ */
 
+enum
+{
+	kMineTurns = 12 /* the spots tried each way round a well's keep-out, after the one straight out from its centre */
+};
+
+static const float kMineClearance = 4.5f; /* the rock standoff a mine is placed with */
+static const float kMineBody = 1.4f;      /* the radius a mine collides with the rock at */
+static const float kMineSpacing = 9.0f;   /* the least distance between two mines */
+static const float kWellKeepOut = 0.45f;  /* of a well's radius: no mine starts nearer its centre */
+
+/* Where a mine may sit once the wells are placed: in the map, clear of the start, with its body clear of rock,
+   outside every well's keep-out, and apart from every other mine (index skip is the mine itself). */
+static bool mine_spot_ok(const zp_field* f, zp_vec2 p, size_t skip, float safe_from_start)
+{
+	if (p.x < f->min.x + 8.0f || p.x > f->max.x - 8.0f || p.y < f->min.y + 8.0f || p.y > f->max.y - 8.0f)
+	{
+		return false;
+	}
+	if (zp_length2(zp_sub2(p, f->start_pos)) < safe_from_start || zp_field_sample(f, p) >= -kMineBody)
+	{
+		return false;
+	}
+	const zp_well_site* wells = f->wells.p;
+	for (size_t w = 0; w < f->wells.len; ++w)
+	{
+		if (zp_length2(zp_sub2(p, wells[w].pos)) < wells[w].radius * kWellKeepOut - 1e-3f)
+		{
+			return false;
+		}
+	}
+	const zp_vec2* mines = f->mine_pos.p;
+	for (size_t q = 0; q < f->mine_pos.len; ++q)
+	{
+		if (q != skip && zp_length2(zp_sub2(mines[q], p)) < kMineSpacing)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/* A mine a well's keep-out swallowed goes to the edge of it: straight out from the well's centre where that spot is
+   good, else the nearest good spot round the edge, each way in turn. Where none is good the mine is not placed, rather
+   than left on another mine, in rock, or in a well. No random draws, so what is generated after is unchanged. */
+static void settle_mines_off_wells(zp_field* f, float safe_from_start)
+{
+	zp_vec2* mines = f->mine_pos.p;
+	const zp_well_site* wells = f->wells.p;
+	size_t m = 0;
+	while (m < f->mine_pos.len)
+	{
+		bool placed = true;
+		for (size_t w = 0; w < f->wells.len; ++w)
+		{
+			const float keep = wells[w].radius * kWellKeepOut;
+			const zp_vec2 d = zp_sub2(mines[m], wells[w].pos);
+			const float len = zp_length2(d);
+			if (len >= keep)
+			{
+				continue;
+			}
+			const zp_vec2 out = len > 1e-3f ? zp_mul2(d, 1.0f / len) : zp_v2(0.0f, 1.0f);
+			placed = false;
+			for (int32_t k = 0; k < 2 * kMineTurns && !placed; ++k)
+			{
+				const float turn = (float)((k + 1) / 2) * (ZP_PI / (float)kMineTurns) * ((k & 1) ? 1.0f : -1.0f);
+				const zp_vec2 p = zp_add2(wells[w].pos, zp_mul2(zp_rotate2(out, turn), keep));
+				if (mine_spot_ok(f, p, m, safe_from_start))
+				{
+					mines[m] = p;
+					placed = true;
+				}
+			}
+			break; /* a good spot is outside every well, so one move is all a mine takes */
+		}
+		if (placed)
+		{
+			++m;
+			continue;
+		}
+		memmove(&mines[m], &mines[m + 1], (f->mine_pos.len - m - 1) * sizeof *mines);
+		--f->mine_pos.len;
+	}
+}
+
 static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* spec, zp_rng* rng)
 {
 	f->fuel_pos.len = 0;
@@ -866,7 +1039,7 @@ static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* sp
 		{
 			size_t idx = (size_t)zp_rng_range_i(rng, 1, (int32_t)path_len - 1);
 			zp_vec2 p;
-			if (!find_open(f, rng, path[idx], 26.0f, 4.5f, &p))
+			if (!find_open(f, rng, path[idx], 26.0f, kMineClearance, &p))
 			{
 				continue;
 			}
@@ -878,7 +1051,7 @@ static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* sp
 			zp_vec2* mines = f->mine_pos.p;
 			for (size_t q = 0; q < f->mine_pos.len; ++q)
 			{
-				if (zp_length2(zp_sub2(mines[q], p)) < 9.0f)
+				if (zp_length2(zp_sub2(mines[q], p)) < kMineSpacing)
 				{
 					crowded = true;
 				}
@@ -949,20 +1122,7 @@ static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* sp
 		}
 	}
 
-	zp_vec2* mines = f->mine_pos.p;
-	zp_well_site* wells = f->wells.p;
-	for (size_t m = 0; m < f->mine_pos.len; ++m)
-	{
-		for (size_t w = 0; w < f->wells.len; ++w)
-		{
-			zp_vec2 d = zp_sub2(mines[m], wells[w].pos);
-			float len = zp_length2(d);
-			if (len < wells[w].radius * 0.45f && len > 1e-3f)
-			{
-				mines[m] = zp_add2(wells[w].pos, zp_mul2(d, wells[w].radius * 0.45f / len));
-			}
-		}
-	}
+	settle_mines_off_wells(f, safe_from_start);
 	return true;
 }
 
@@ -1239,7 +1399,25 @@ static bool reachable(const zp_field* f, zp_vec2 from, zp_vec2 to, float clearan
 	return false;
 }
 
+/* The clearance a planet is flown with: the least distance a ship keeps from rock when the blueprint is checked. */
+static const float kFlyClearance = 3.4f;
+
+bool zp_field_flyable(const zp_field* f, dd_arena* scratch)
+{
+	/* The way out is the open sky above the escape line, where the orb is carried. The fill starts in the sky, which is open, rather
+	   than in the orb's cell, which lies against the floor of its cave. */
+	const zp_vec2 exit = zp_v2(f->orb_pos.x, f->escape_y + 4.0f);
+	return reachable(f, f->start_pos, f->orb_pos, kFlyClearance, scratch) &&
+	       reachable(f, f->start_pos, f->reactor_pos, kFlyClearance, scratch) &&
+	       reachable(f, exit, f->orb_pos, kFlyClearance, scratch);
+}
+
 /* ---- Assembly ------------------------------------------------------------------------------------------------------- */
+
+enum
+{
+	ZP_MAX_REPAIRS = 3
+};
 
 static bool build(zp_field* f, dd_arena* arena, dd_arena* scratch, const zp_level_spec* spec, bool coarse)
 {
@@ -1265,12 +1443,11 @@ static bool build(zp_field* f, dd_arena* arena, dd_arena* scratch, const zp_leve
 	}
 
 	/* Validation as repair rather than rejection. Widening is monotonic and bounded, so the seed never has to change - and a
-	   planet card must always show the planet the player is going to fly. */
-	const float clearance = 3.4f;
-	for (int repair = 1; repair <= 3; ++repair)
+	   planet card must always show the planet the player is going to fly. Every blueprint is checked, the last one too: a planet
+	   still unflyable after the last repair is refused rather than shipped. */
+	for (int32_t repair = 0;; ++repair)
 	{
-		const bool flyable = reachable(f, f->start_pos, f->orb_pos, clearance, scratch) &&
-		                     reachable(f, f->start_pos, f->reactor_pos, clearance, scratch);
+		const bool flyable = zp_field_flyable(f, scratch);
 		if (scratch->failed)
 		{
 			return false;
@@ -1279,7 +1456,11 @@ static bool build(zp_field* f, dd_arena* arena, dd_arena* scratch, const zp_leve
 		{
 			break;
 		}
-		float extra = 3.0f * (float)repair;
+		if (repair == ZP_MAX_REPAIRS)
+		{
+			return false;
+		}
+		const float extra = 3.0f * (float)(repair + 1);
 		zp_vec2* path = f->path.p;
 		float* radii = f->radii.p;
 		for (size_t i = 1; i < f->path.len; ++i)
@@ -1292,7 +1473,7 @@ static bool build(zp_field* f, dd_arena* arena, dd_arena* scratch, const zp_leve
 		{
 			carve_disc(f, rooms[i], room_r[i] + extra);
 		}
-		zp_rng repair_rng = zp_rng_make(spec->seed + 77u * (uint32_t)repair);
+		zp_rng repair_rng = zp_rng_make(spec->seed + 77u * (uint32_t)(repair + 1));
 		if (!make_blueprint(f, arena, spec, &repair_rng))
 		{
 			return false;

@@ -116,6 +116,19 @@ void zp_keys_up(zp_keys* k, uint16_t code)
 	k->injected[code] = false;
 }
 
+void zp_keys_sample(zp_keys* k, uint16_t code, bool held, bool chord)
+{
+	if (code == 0 || code >= ZP_CODE_COUNT)
+	{
+		return;
+	}
+	if (held && !chord && !k->platform[code])
+	{
+		k->pressed[code] = true;
+	}
+	k->platform[code] = held;
+}
+
 void zp_keys_next_step(zp_keys* k)
 {
 	memset(k->pressed, 0, sizeof k->pressed);

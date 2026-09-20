@@ -91,7 +91,10 @@ record that publication replaces), reloads the record, and counts the attempt th
 the best score and relic count. `zp_file_publish` writes beside the target and renames over it before the lock is
 released, so a crash mid-save cannot damage the old record and concurrent writers do not lose each other's attempts.
 If locking, reloading or publishing fails, the attempt still counts in memory but is not written. A reported failure
-for the current attempt shows PILOT RECORD NOT SAVED.
+for the current attempt shows PILOT RECORD NOT SAVED. A failed attempt stays counted in memory after that: the game
+keeps the attempts whose saves failed apart (`unsaved`) and counts them into every record a later save reads back
+(`zp_game_record_saved`, `zp_profile_absorb`), so a later save that succeeds does not drop them. The game never writes
+them itself; the disk holds what its saves wrote.
 
 An agent session without `-profile:` reads the player's record and saves nothing to it (`zp_profile_read_only`):
 its attempts apply in memory alone. A capture keeps its record in its own `shots` folder.
@@ -116,8 +119,9 @@ fails, the loop reports the failure immediately and `zp_writer_shot` frees a ref
 The writer [posts results](../../dd/docs/threads.md#posting) back to the field's view without mutating the game.
 It sends a block with the reloaded record when possible, otherwise a copied save note; screenshots return a copied
 success or failure note. A refused block is freed by the writer before it falls back to a note. `heard_posted` applies
-results only while the game is ready and the view generation matches; `zp_game_record_saved` also rejects results for
-an older attempt. At shutdown `app_stop` drains the writer before resetting the record target and freeing the game.
+results only while the game is ready and the view generation matches; `zp_game_record_saved` takes the attempt each
+result is for, so an older one changes nothing but its failed save, which is still kept. At shutdown `app_stop` drains
+the writer before resetting the record target and freeing the game.
 
 The synthesiser's thread (`thread_main`) renders blocks of 512 stereo frames at 44.1 kHz into libdesktop's audio
 stream. It waits while the stream has no room, and keeps a rendered block until the stream takes it, so the music's
@@ -266,8 +270,9 @@ the usual extras:
   structural vocabulary: a drum on its legs, a boulder pinned to a ceiling, a shelf hinged at the wall and propped
   at its far end. Cut the weak link and the thing moves.
 - One blast call. `zp_world_apply_blast` shoves every body in range with a smooth falloff, blocked by rock, so a
-  charge set off round a corner shakes the walls and moves nothing beyond them. The damage a blast deals in
-  `game.c` goes by distance alone.
+  charge set off round a corner shakes the walls and moves nothing beyond them. The line from the charge to each body
+  is walked exactly (`zp_field_segment_clear`, the walk that line of sight uses too), so a wall thinner than any
+  sampling step still stops the wave. The damage a blast deals in `game.c` goes by distance alone.
 - One impact number. Every body reports the largest contact impulse of the step (`impact`), and shield cost, damage,
   dust and audio all read it, so rock, a crate and a falling boulder need no special cases.
 
@@ -362,12 +367,29 @@ The field follows from the same idea:
 ## One ship, an instant retry
 
 One life per planet; the retry loop is the star map. So time-to-retry is the real currency, not lives: `R` restarts
-the planet at once, with no confirmation (`zp_game_restart_planet`), from the briefing, the flight or the results,
-and from the wreck it records the failed attempt first. Esc steps out a level at a time: from flight to paused, from
-a mission or its results to the star map, from the star map to the title, and from the title out of the game.
+the planet at once, with no confirmation (`zp_game_restart_planet`), from the briefing, the flight, the wreck or the
+results. Esc steps out a level at a time: from flight to paused, from a mission or its results to the star map, from the
+star map to the title, and from the title out of the game.
+
+What a mission's attempt becomes when the player leaves it is decided in one place, `zp_mission_counts_on_leave`. A lost
+ship's attempt is counted, whatever the player does next: the wreck counts it when its two seconds run out, and a player
+who leaves the wreck first is counted at once. A flight still in the air is abandoned, and nothing of it is counted. A
+run in its results was counted when it ended. Every exit runs through `end_mission` or `leave_for_grid`:
+
+| Exit | From a lost ship | From a flight in the air | From briefing or results |
+| --- | --- | --- | --- |
+| Escape | counted; the star map | paused, then abandoned; the star map | the star map |
+| Restart | counted; relaunched | abandoned; relaunched | relaunched |
+| Star map (`planet_start` with `screen` `grid`) | counted; the star map | abandoned; the star map | the star map |
+| Relaunch (`planet_start`, `zp_game_launch_planet`) | counted; launched | abandoned; launched | launched |
+
+Quitting the application counts a lost ship the same way (`zp_game_end_mission`). Leaving a flight never shows its
+results, and a lost ship's results show only when the wreck runs out.
 
 A planet is not passed, it is improved. You fly it, you get a percentage, and its card on the star map shows it.
-The results break the score down with the weakest line called out, so a retry always has a target.
+The results break the score down with the weakest line called out, so a retry always has a target. They also say what
+the run bettered in the record: NEW PERSONAL BEST for its score, MOST RELICS RECOVERED for its relics alone, both when
+both.
 
 ## Planets are places, not levels
 
@@ -380,9 +402,11 @@ thing.
   gravity and an extra turret. Row one is open from the start, and each later system unlocks at four of seven
   completed in the row before (`zp_profile_row_unlocked`): enough to prove competence, loose enough that one nasty
   planet never becomes a wall.
-- Generation is repair, not rejection. When the objective cannot be reached at the ship's clearance (`reachable`, a
-  flood fill), the passage is widened and the blueprint redrawn, up to three times, the same way every time, so the
-  card shows the planet you will fly.
+- Generation is repair, not rejection. When the objective cannot be reached at the ship's clearance (`zp_field_flyable`:
+  a flood fill of the open space from the start to the orb and the factory, and from the sky to the orb), the passage is
+  widened and the blueprint redrawn, up to three times, the same way every time, so the card shows the planet you will
+  fly. Every blueprint is checked, the last one too: a planet still unflyable after the third repair is refused rather
+  than shipped. Every planet, fine and coarse, is checked by a test.
 - `ZP_GEN_VERSION` is in the record's header. Changing how planets are built means raising it, which discards the
   saved scores, since they belong to other caverns.
 
@@ -517,8 +541,14 @@ screenshot requests; then the step's presses are spent. The paint (`paint_field`
 left through `zp_game_draw`, and changes nothing a step reads.
 
 `zp_game_step` clamps its time to 0.05 seconds and runs the solver in fixed substeps of 1/120 (`kFixedDt`), at most
-eight, two a step at full speed; slow motion runs them at 0.40 of the time. Nothing in a step depends on whether or
-how often a frame is drawn, or whether sound plays.
+eight, two a step at full speed; slow motion runs them at 0.40 of the time. The accumulator is exact at 60 Hz: a frame
+adds exactly two substeps' worth of time, so sixty frames are one second of flight, with no drift
+(`sixty_frames_are_two_fixed_steps_each`). Nothing in a step depends on whether or how often a frame is drawn, or whether
+sound plays.
+
+The application reaches the game through `advance` for a step, which settles after it, and through `settle` after any
+other call (a refusal, a record ended, the sounds). The agent's `fly_step`, `planet_start` and `game_control`, the
+capture and the window's loop therefore leave the game in the same state.
 
 Each step reads what the platform holds (`sample_keys`), and a key held at this step and not at the last counts as a
 press. A key-down the canvas hears between steps counts as a press too (`key_down`), so a tap shorter than a step
@@ -588,27 +618,29 @@ finds; `-profile:<folder>` gives a session a record of its own, which it saves.
 11. Damage reaches the ship only through `shield_hit`, and the ship dies only when the field is flat.
 12. A tank goes off only through its fuse.
 13. A step never depends on drawing or sound, and a picture changes nothing a step reads.
+14. An attempt is counted once: a lost ship when it is left, a flight left in the air never.
+15. The record in memory holds every attempt counted, including those whose save failed.
 
 ## Where this lives
 
 | Part | File | Symbols |
 | --- | --- | --- |
-| The view, the step and the keys | [app.c](../src/app.c) | `kFieldDef`, `field_heard`, `paint_field`, `key_down`, `pointer_input`, `sample_keys`, `advance`, `app_step`, `flush_audio` |
+| The view, the step and the keys | [app.c](../src/app.c) | `kFieldDef`, `field_heard`, `paint_field`, `key_down`, `pointer_input`, `sample_keys`, `advance`, `settle`, `app_step`, `flush_audio` |
 | Shots and the capture | [app.c](../src/app.c) | `take_screenshot`, `draw_picture`, `save_frame`, `run_capture`, `capture_script`, `capture_shoot`, `capture_frame`, `offscreen_verified`, `prepare_capture_profile`, `kScript`, `kTaps`, `kShots` |
 | Writer hand-off | [app.c](../src/app.c), [game.c](../src/game.c), [writer.c](../src/writer.c), [writer.h](../src/writer.h) | `take_record`, `heard_posted`, `zp_game_record_saved`, `zp_writer_start`, `zp_writer_record`, `zp_writer_shot`, `zp_writer_stop`, `zp_png_publish` |
 | The agent and the start | [app.c](../src/app.c) | `kTools`, `kTopics`, `kAgent`, `app_start`, `app_stop`, `main` |
-| The game | [game.c](../src/game.c), [game.h](../src/game.h) | `zp_game`, `zp_game_init`, `build_thumbnails`, `start_planet`, `zp_game_step`, `simulate`, `zp_game_restart_planet`, `finish_run` |
+| The game | [game.c](../src/game.c), [game.h](../src/game.h) | `zp_game`, `zp_game_init`, `build_thumbnails`, `start_planet`, `zp_game_step`, `simulate`, `zp_game_restart_planet`, `finish_run`, `end_mission`, `leave_for_grid`, `reset_effects`, `zp_mission_counts_on_leave`, `zp_game_record_saved` |
 | Flight and damage | [game.c](../src/game.c) | `update_ship`, `shield_hit`, `kHardHit`, `kLockout`, `kBulletShieldCost`, `update_rope`, `latch_orb`, `release_orb`, `kTetherLen`, `kFixedDt` |
 | Hazards and the score | [game.c](../src/game.c) | `blast`, `hurt_prop`, `update_props`, `rubric`, `live_score`, `zp_game_describe`, `zp_game_describe_telemetry` |
 | The picture | [game_draw.c](../src/game_draw.c) | `zp_game_draw`, `gather_lights`, `render_world`, `render_darkness`, `render_effects`, `render_hud`, `render_title`, `render_grid`, `render_results`, `kEdgeWidth`, `ui_scale` |
-| The generator | [field.c](../src/field.c), [field.h](../src/field.h) | `zp_level_spec_for`, `kRowArch`, `make_name`, `make_spine`, `make_rooms`, `add_disc`, `make_blueprint`, `place_props`, `add_shelf`, `reachable`, `compute_radius`, `zp_field_snap_to_wall`, `zp_field_generate`, `zp_field_generate_coarse`, `zp_field_raster_thumb`, `zp_list_push`, `ZP_GEN_VERSION` |
+| The generator | [field.c](../src/field.c), [field.h](../src/field.h) | `zp_level_spec_for`, `kRowArch`, `make_name`, `make_spine`, `make_rooms`, `add_disc`, `make_blueprint`, `place_props`, `add_shelf`, `reachable`, `zp_field_flyable`, `compute_radius`, `zp_field_snap_to_wall`, `zp_field_generate`, `zp_field_generate_coarse`, `zp_field_raster_thumb`, `zp_field_segment_clear`, `piece_is_rock`, `zp_list_push`, `ZP_GEN_VERSION` |
 | The terrain | [terrain.c](../src/terrain.c) | `zp_terrain_build`, `grid_id`, `cell_pieces`, `trace_strips`, `kBoreLevel`, `bore_colour`, `lamps_at`, `kBorePools`, `kSkirt`, `zp_draw_sky`, `zp_draw_terrain`, `zp_draw_boundary` |
-| The solver | [physics.c](../src/physics.c), [physics.h](../src/physics.h) | `zp_world_reset`, `zp_world_add_body`, `zp_world_add_pin`, `zp_world_apply_blast`, `zp_world_step`, `zp_world_valid` |
+| The solver | [physics.c](../src/physics.c), [physics.h](../src/physics.h) | `zp_world_reset`, `zp_world_add_body`, `zp_world_add_pin`, `zp_world_apply_blast`, `zp_world_step`, `zp_world_valid`, `zp_field_segment_clear` |
 | The figures | [figures.c](../src/figures.c), [figures.h](../src/figures.h) | `zp_light_dir`, `kOutlinePx`, `draw_metal`, `draw_rock_part`, `zp_build_boulder`, `zp_draw_figure`, `zp_draw_ship`, `zp_draw_orb` |
 | The renderer and the font | [renderer.c](../src/renderer.c), [renderer.h](../src/renderer.h), [font.c](../src/font.c) | `zp_ocs`, `zp_hot`, `zp_renderer_begin`, `zp_renderer_set_camera`, `zp_renderer_to_screen`, `zp_renderer_to_screen_depth`, `zp_renderer_glow`, `zp_draw_glyph_text` |
 | The synthesiser | [synth.c](../src/synth.c), [synth.h](../src/synth.h) | `thread_main`, `render_block`, `zp_synth_init`, `zp_synth_play`, `zp_synth_shutdown` |
 | The keys | [input.c](../src/input.c), [input.h](../src/input.h) | `zp_keys`, `zp_keys_down`, `zp_keys_up`, `zp_keys_next_step`, `zp_input_key_for` |
-| The record | [profile.c](../src/profile.c), [files.c](../src/files.c) | `profile_path`, `load_profile`, `profile_lock`, `save_profile`, `zp_profile_apply`, `zp_profile_submit`, `zp_profile_read_only`, `zp_profile_row_unlocked`, `zp_file_publish` |
+| The record | [profile.c](../src/profile.c), [files.c](../src/files.c) | `profile_path`, `load_profile`, `profile_lock`, `save_profile`, `zp_profile_apply`, `zp_profile_absorb`, `zp_profile_submit`, `zp_profile_read_only`, `zp_profile_row_unlocked`, `zp_file_publish` |
 | The system | [os_win.c](../src/os_win.c), [os_posix.c](../src/os_posix.c), [placement.c](../src/placement.c), [placement_win.c](../src/placement_win.c), [placement_posix.c](../src/placement_posix.c), [args.c](../src/args.c) | `zp_os_lock_file`, `zp_monitor_on`, `zp_placement_read`, `zp_placement_save`, `zp_profile_switch`, `zp_has_switch` |
 | The capture's checks | [capture.ps1](../tests/capture.ps1) | The shot and isolation checks |
 | The icon | [generate_icon.py](../tools/generate_icon.py) | |

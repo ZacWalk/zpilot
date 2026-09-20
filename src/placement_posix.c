@@ -2,6 +2,7 @@
    as the text "x y width height maximised" under window_placement. */
 #include "placement.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -20,16 +21,28 @@ static double primary_scale(void)
 	return (status == DD_OK || status == DD_TOO_SMALL) && count != 0 && primary[0].scale > 0.0 ? primary[0].scale : 1.0;
 }
 
-static int32_t to_pixels(int32_t points, double scale)
+/* A coordinate or size, in pixels or points, is held within this either way: the settings may hold nine digits, which a
+   scale above one takes past int32_t, and an edge is a position plus a size. Far off every screen still, so libdesktop's
+   bounds handling brings the window back as it does any other place off the desktop. */
+static const double kPlacementLimit = (double)(1 << 28);
+
+static int32_t rounded(double value)
 {
-	const double value = (double)points * scale;
+	value = isnan(value)               ? 0.0
+	        : value < -kPlacementLimit ? -kPlacementLimit
+	        : value > kPlacementLimit  ? kPlacementLimit
+	                                   : value;
 	return (int32_t)(value < 0.0 ? value - 0.5 : value + 0.5);
 }
 
-static int32_t to_points(int32_t pixels, double scale)
+static int32_t to_pixels(int32_t points, double scale)
 {
-	const double value = (double)pixels / scale;
-	return (int32_t)(value < 0.0 ? value - 0.5 : value + 0.5);
+	return rounded((double)points * scale);
+}
+
+static int32_t to_points(double pixels, double scale)
+{
+	return rounded(pixels / scale);
 }
 
 /* The next whole number in text from *at, after any spaces: a sign and up to nine digits. False where there is none. */
@@ -114,7 +127,7 @@ void zp_placement_save(const pf_placement* placement)
 	const ld_rect client = placement->bounds;
 	char text[64];
 	snprintf(text, sizeof text, "%d %d %d %d %d", (int)to_points(client.left, scale), (int)to_points(client.top, scale),
-	         (int)to_points(client.right - client.left, scale), (int)to_points(client.bottom - client.top, scale),
-	         placement->maximised ? 1 : 0);
+	         (int)to_points((double)client.right - (double)client.left, scale),
+	         (int)to_points((double)client.bottom - (double)client.top, scale), placement->maximised ? 1 : 0);
 	(void)sys_settings_set_text(settings, dd_string_cstr(""), dd_string_cstr(kPlacementName), dd_string_cstr(text));
 }

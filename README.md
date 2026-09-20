@@ -19,7 +19,8 @@ relics.
 tractor.
 
 <kbd>R</kbd> retries at once and <kbd>P</kbd> pauses. <kbd>Esc</kbd> steps back a screen at a time: from flight to
-paused, then to the star map, the title and out. <kbd>F1</kbd> opens the flight manual, <kbd>F3</kbd> mutes,
+paused, then to the star map, the title and out. A flight you leave in the air is abandoned and counts for nothing; a lost
+ship counts, however you leave it. <kbd>F1</kbd> opens the flight manual, <kbd>F3</kbd> mutes,
 <kbd>F11</kbd> toggles full screen and <kbd>F12</kbd> saves a PNG in the working directory.
 
 ## Building

@@ -185,6 +185,49 @@ static bool build_thumbnails(zp_game* g)
 	return true;
 }
 
+/* The screen's effects belong to the flight that made them: a shockwave, a flash, a shake and its offset are cleared when a planet
+   starts and when the star map is reached, so none of them shows in a briefing or on the map. Their decay runs only in play, so
+   a value left over would otherwise freeze there. */
+static void reset_effects(zp_game* g)
+{
+	memset(g->shocks, 0, sizeof g->shocks);
+	g->shake = 0.0f;
+	g->shake_offset = zp_v2(0, 0);
+	g->flash = 0.0f;
+	g->flash_col = zp_v3(1, 1, 1);
+}
+
+bool zp_mission_counts_on_leave(zp_mode mode)
+{
+	return mode == ZP_MODE_DYING;
+}
+
+/* A mission is left by the player's own act or by the level being called off. A lost ship's attempt is counted here, as the wreck
+   counts it once its two seconds run out; a flight still in the air is abandoned, and nothing of it is counted. */
+static void end_mission(zp_game* g)
+{
+	if (zp_mission_counts_on_leave(g->mode))
+	{
+		finish_run(g, false);
+	}
+}
+
+void zp_game_end_mission(zp_game* g)
+{
+	end_mission(g);
+}
+
+/* Leaves the mission for the star map: its attempt is ended as end_mission says, and the flight's screen effects are cleared. */
+static void leave_for_grid(zp_game* g)
+{
+	end_mission(g);
+	g->mode = ZP_MODE_GRID;
+	g->mode_time = 0;
+	g->paused = false;
+	g->show_help = false;
+	reset_effects(g);
+}
+
 /* The level arena given back whole after a refusal, and everything that pointed into it emptied with it, so nothing reads a
    planet that is not there. The game is on the star map, which says what was called off. */
 static void drop_level(zp_game* g, zp_refusal refused)
@@ -213,6 +256,7 @@ static void drop_level(zp_game* g, zp_refusal refused)
 	g->show_help = false;
 	g->mode = ZP_MODE_GRID;
 	g->mode_time = 0;
+	reset_effects(g);
 	++g->refusals;
 	g->refused = refused;
 }
@@ -225,6 +269,7 @@ static bool start_planet(zp_game* g, int32_t index)
 	dd_arena_restore(&g->level, g->level_mark);
 	g->level_ready = false;
 	g->rng = zp_rng_make(kLandingSeed);
+	g->sim_time = 0.0f;
 	memset(&g->field, 0, sizeof g->field);
 	const dd_arena_mark scratch = dd_arena_save(&g->scratch);
 	const bool built = zp_field_generate(&g->field, &g->spec, &g->level, &g->scratch) &&
@@ -480,9 +525,12 @@ static bool start_planet(zp_game* g, int32_t index)
 	g->fire_press = false;
 	g->tractor_press = false;
 	g->orb_released_while_held = false;
+	g->thrusting = g->retro = g->overcharge = g->tractor = false;
 	g->slow_mo = false;
 	g->msg_time = 0;
 	g->thrust_vis = g->retro_vis = g->shield_vis = 0;
+	g->pod_spin = 0;
+	reset_effects(g);
 	g->accum = 0;
 
 	memset(&g->run, 0, sizeof g->run);
@@ -513,6 +561,7 @@ bool zp_game_init(zp_game* g, const zp_keys* keys, const dd_allocator* alloc)
 	}
 	g->keys = keys;
 	g->audio_event_count = 0;
+	memset(&g->unsaved, 0, sizeof g->unsaved);
 
 	/* The members the game starts from; everything not set here is zero. */
 	g->mode = ZP_MODE_TITLE;
@@ -624,19 +673,25 @@ bool zp_game_take_record(zp_game* g, zp_attempt* out)
 	return wanted;
 }
 
-void zp_game_record_saved(zp_game* g, uint32_t attempt, bool saved, const zp_profile* record)
+void zp_game_record_saved(zp_game* g, const zp_attempt* attempt, bool saved, const zp_profile* record)
 {
-	if (attempt != g->attempts)
+	/* Only the game's last attempt replaces the record in memory. The record a save read holds the saves that reached the disk and
+	   this attempt, so the earlier attempts whose saves failed are counted into it again; this attempt is in it already. */
+	if (attempt->number == g->attempts)
 	{
-		return;
+		if (record != NULL)
+		{
+			g->profile = *record;
+			zp_profile_absorb(&g->profile, &g->unsaved);
+		}
+		if (g->run.attempt == attempt->number)
+		{
+			g->run.save_failed = !saved;
+		}
 	}
-	if (record != NULL)
+	if (!saved)
 	{
-		g->profile = *record;
-	}
-	if (g->run.attempt == attempt)
-	{
-		g->run.save_failed = !saved;
+		(void)zp_profile_apply(&g->unsaved, attempt->planet, attempt->percent, attempt->relics, attempt->completed);
 	}
 }
 
@@ -1037,6 +1092,7 @@ bool zp_game_launch_planet(zp_game* g, int32_t index, bool briefing, bool pause_
 	{
 		return false;
 	}
+	end_mission(g);
 	if (!start_planet(g, index))
 	{
 		return false;
@@ -1050,10 +1106,7 @@ bool zp_game_launch_planet(zp_game* g, int32_t index, bool briefing, bool pause_
 
 void zp_game_return_to_grid(zp_game* g)
 {
-	g->mode = ZP_MODE_GRID;
-	g->mode_time = 0;
-	g->paused = false;
-	g->show_help = false;
+	leave_for_grid(g);
 }
 
 void zp_game_set_paused(zp_game* g, bool paused)
@@ -1072,12 +1125,10 @@ void zp_game_set_manual(zp_game* g, bool show)
 
 bool zp_game_restart_planet(zp_game* g, bool pause_after)
 {
-	if (g->mode == ZP_MODE_DYING)
+	if (g->mode == ZP_MODE_BRIEFING || g->mode == ZP_MODE_PLAYING || g->mode == ZP_MODE_DYING ||
+	    g->mode == ZP_MODE_RESULTS)
 	{
-		finish_run(g, false);
-	}
-	if (g->mode == ZP_MODE_BRIEFING || g->mode == ZP_MODE_PLAYING || g->mode == ZP_MODE_RESULTS)
-	{
+		end_mission(g);
 		if (!start_planet(g, g->spec.index))
 		{
 			return false;
@@ -1196,7 +1247,7 @@ static void finish_run(zp_game* g, bool completed)
 	g->run.completed = completed;
 	grade(g);
 	/* The record in memory counts the attempt now; the app saves it off the loop thread and reports back. */
-	g->run.best = zp_profile_apply(&g->profile, g->spec.index, g->run.percent, g->run.relics, completed);
+	g->run.improved = zp_profile_apply(&g->profile, g->spec.index, g->run.percent, g->run.relics, completed);
 	g->run.save_failed = false;
 	g->run.attempt = ++g->attempts;
 	g->attempt.number = g->attempts;
@@ -1256,7 +1307,8 @@ void zp_game_step(zp_game* g, float dt)
 		g->show_help = !g->show_help;
 	}
 
-	/* Escape ladders out one step at a time: flying -> paused -> star map -> title -> quit. */
+	/* Escape ladders out one step at a time: flying -> paused -> star map -> title -> quit. Leaving a mission for the star map ends its
+	   attempt as zp_mission_counts_on_leave says. */
 	if (zp_input_pressed(g->keys, ZP_KEY_QUIT))
 	{
 		if (g->mode == ZP_MODE_PLAYING && !g->paused)
@@ -1266,10 +1318,7 @@ void zp_game_step(zp_game* g, float dt)
 		else if (g->mode == ZP_MODE_PLAYING || g->mode == ZP_MODE_BRIEFING || g->mode == ZP_MODE_DYING ||
 		         g->mode == ZP_MODE_RESULTS)
 		{
-			g->paused = false;
-			g->show_help = false;
-			g->mode = ZP_MODE_GRID;
-			g->mode_time = 0;
+			leave_for_grid(g);
 		}
 		else if (g->mode == ZP_MODE_GRID)
 		{
@@ -1386,8 +1435,7 @@ void zp_game_step(zp_game* g, float dt)
 		g->cam_dist = zp_lerpf(g->cam_dist, 105.0f, zp_damp(1.2f, dt));
 		if (g->mode_time > 0.5f && (zp_input_pressed(g->keys, ZP_KEY_START) || zp_input_pressed(g->keys, ZP_KEY_FIRE)))
 		{
-			g->mode = ZP_MODE_GRID;
-			g->mode_time = 0;
+			leave_for_grid(g);
 		}
 		break;
 	}
@@ -1440,11 +1488,12 @@ static void shield_hit(zp_game* g, float cost, zp_vec2 at, bool hard);
 
 static void simulate(zp_game* g, float dt)
 {
+	g->sim_time += dt;
 	g->invuln = zp_maxf(0.0f, g->invuln - dt);
 	g->turret_stun = zp_maxf(0.0f, g->turret_stun - dt);
 	g->shield_flash = zp_maxf(0.0f, g->shield_flash - dt * 3.0f);
-	/* A failing reactor drags the fields with it. */
-	g->well_boost = 1.0f + g->meltdown_vis * (0.55f + 0.45f * sinf(g->time * 2.3f));
+	/* A failing reactor drags the fields with it, on the flight's clock: g->time runs on through pauses and menus. */
+	g->well_boost = 1.0f + g->meltdown_vis * (0.55f + 0.45f * sinf(g->sim_time * 2.3f));
 	for (size_t i = 0; i < g->wells.len; ++i)
 	{
 		zp_well* w = well_at(g, i);
@@ -2230,25 +2279,18 @@ static void update_bullets(zp_game* g, float dt)
 	}
 }
 
+/* Turrets and drones see the ship along a clear line. The first three units out of a and the last two into b are not tested, so a
+   turret's own rock and the target's skin never hide it. */
 static bool line_of_sight(const zp_game* g, zp_vec2 a, zp_vec2 b)
 {
 	const zp_vec2 d = zp_sub2(b, a);
 	const float len = zp_length2(d);
-	if (len < 1e-3f)
+	if (len <= 5.0f)
 	{
 		return true;
 	}
-	const zp_vec2 step = zp_mul2(zp_div2(d, len), 3.0f);
-	zp_vec2 p = zp_add2(a, step);
-	/* t walks the ray in exact steps of 3 units. */
-	for (float t = 3.0f; t < len - 2.0f; t += 3.0f, p = zp_add2(p, step))
-	{
-		if (zp_field_solid(&g->field, p))
-		{
-			return false;
-		}
-	}
-	return true;
+	const zp_vec2 step = zp_div2(d, len);
+	return zp_field_segment_clear(&g->field, zp_add2(a, zp_mul2(step, 3.0f)), zp_sub2(b, zp_mul2(step, 2.0f)));
 }
 
 static float wrap_angle(float a)

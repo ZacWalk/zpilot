@@ -140,7 +140,7 @@ static void post_record_note(zp_writer* w, const zp_record_job* job, bool saved)
 {
 	zp_record_note note;
 	memset(&note, 0, sizeof note);
-	note.attempt = job->attempt.number;
+	note.attempt = job->attempt;
 	note.saved = saved ? 1 : 0;
 	const dd_status st = w->sink.post(w->sink.ctx, ZP_POST_RECORD_NOTE, job->generation,
 	                                  dd_view_u8_make((const uint8_t*)&note, sizeof note));
@@ -181,7 +181,7 @@ static void record_job(void* ctx, dd_view_u8 payload)
 			result->block.magic = ZP_RECORD_MAGIC;
 			result->block.version = ZP_RECORD_VERSION;
 			result->block.size = (uint32_t)sizeof *result;
-			result->attempt = job.attempt.number;
+			result->attempt = job.attempt;
 			result->saved = saved ? 1 : 0;
 			result->profile = record;
 			const dd_status st = w->sink.post_block(w->sink.ctx, ZP_POST_RECORD, job.generation, &result->block);

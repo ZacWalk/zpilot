@@ -37,7 +37,7 @@ enum
 typedef struct zp_record_result
 {
 	dd_block block;
-	uint32_t attempt;
+	zp_attempt attempt;
 	uint8_t saved;
 	uint8_t pad[3];
 	zp_profile profile;
@@ -46,7 +46,7 @@ typedef struct zp_record_result
 /* What a save came to where there is no record to send with it. */
 typedef struct zp_record_note
 {
-	uint32_t attempt;
+	zp_attempt attempt;
 	uint8_t saved;
 	uint8_t pad[3];
 } zp_record_note;

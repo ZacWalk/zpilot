@@ -346,10 +346,10 @@ static bool save_profile(const zp_profile* p, const char* path, size_t path_len)
 	return true;
 }
 
-bool zp_profile_apply(zp_profile* p, int32_t planet, int32_t percent, int32_t relics, bool completed)
+uint32_t zp_profile_apply(zp_profile* p, int32_t planet, int32_t percent, int32_t relics, bool completed)
 {
 	zp_planet_record* r = zp_profile_at(p, planet);
-	bool improved = false;
+	uint32_t improved = ZP_IMPROVED_NONE;
 	r->attempted = 1;
 	if (r->attempts < UINT32_MAX)
 	{
@@ -363,14 +363,43 @@ bool zp_profile_apply(zp_profile* p, int32_t planet, int32_t percent, int32_t re
 	{
 		r->best_score = (uint8_t)zp_clampf((float)percent, 0.0f, 100.0f);
 		r->medal = (uint8_t)zp_medal_for(r->best_score);
-		improved = true;
+		improved |= ZP_IMPROVED_SCORE;
 	}
 	if (relics > (int32_t)r->relics)
 	{
 		r->relics = (uint8_t)relics;
-		improved = true;
+		improved |= ZP_IMPROVED_RELICS;
 	}
 	return improved;
+}
+
+void zp_profile_absorb(zp_profile* p, const zp_profile* counted)
+{
+	for (int32_t i = 0; i < ZP_PLANET_COUNT; ++i)
+	{
+		const zp_planet_record* c = &counted->rows[i];
+		if (c->attempts == 0)
+		{
+			continue;
+		}
+		zp_planet_record* r = &p->rows[i];
+		const uint64_t attempts = (uint64_t)r->attempts + c->attempts;
+		r->attempted = 1;
+		r->attempts = attempts > UINT32_MAX ? UINT32_MAX : (uint32_t)attempts;
+		if (c->completed)
+		{
+			r->completed = 1;
+		}
+		if (c->best_score > r->best_score)
+		{
+			r->best_score = c->best_score;
+			r->medal = (uint8_t)zp_medal_for(r->best_score);
+		}
+		if (c->relics > r->relics)
+		{
+			r->relics = c->relics;
+		}
+	}
 }
 
 bool zp_profile_submit(zp_profile* p, int32_t planet, int32_t percent, int32_t relics, bool completed, bool* read)

@@ -34,6 +34,14 @@ typedef struct zp_profile
 	zp_planet_record rows[ZP_PLANET_COUNT];
 } zp_profile;
 
+/* What an attempt bettered in the record, as zp_profile_apply reports it: its score, its relics, or both. */
+enum
+{
+	ZP_IMPROVED_NONE = 0,
+	ZP_IMPROVED_SCORE = 1 << 0,
+	ZP_IMPROVED_RELICS = 1 << 1
+};
+
 /* Keeps the record in folder instead of the shared roaming application-data folder: the one -profile names, or the capture's,
    whose real runs must not land in the player's log. An empty folder restores the default. */
 void zp_profile_use_folder(const char* folder);
@@ -44,8 +52,11 @@ void zp_profile_use_test_root(const char* root);
 
 void zp_profile_load(zp_profile* p);
 /* Counts one attempt in p, in memory alone: the planet's row is marked attempted and keeps the score and relics where
-   they beat it. True where the row improved. */
-bool zp_profile_apply(zp_profile* p, int32_t planet, int32_t percent, int32_t relics, bool completed);
+   they beat it. Returns what the attempt improved (ZP_IMPROVED_*). */
+uint32_t zp_profile_apply(zp_profile* p, int32_t planet, int32_t percent, int32_t relics, bool completed);
+/* Counts into p the attempts recorded in counted, as applying each of them to p would have: the attempts add, and each best score
+   and relic count keeps the larger. Used for attempts whose save failed, which the record on disk does not hold. */
+void zp_profile_absorb(zp_profile* p, const zp_profile* counted);
 /* Applies one attempt to the latest record on disk and saves it, holding the folder's lock from the reload to the
    publish so writers in other processes keep each other's attempts. p is replaced by the record read, and *read says
    whether it was; the attempt is applied to p either way. A read-only profile applies it to p alone and returns true.

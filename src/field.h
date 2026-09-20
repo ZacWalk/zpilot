@@ -12,7 +12,7 @@
    discarded when this moves. */
 enum
 {
-	ZP_GEN_VERSION = 6
+	ZP_GEN_VERSION = 7
 };
 
 /* The planet grid: one row per star system, seven planets across. */
@@ -184,6 +184,10 @@ bool zp_field_generate(zp_field* f, const zp_level_spec* spec, dd_arena* arena, 
 /* The coarse field the planet cards are drawn from: the same seed and carving on 3-unit cells against 2, without props. False
    where an arena refuses, as zp_field_generate. */
 bool zp_field_generate_coarse(zp_field* f, const zp_level_spec* spec, dd_arena* arena, dd_arena* scratch);
+/* Whether the ship can fly from the start to the orb and to the factory, and the orb out to the exit, over the open space it flies
+   with: the check a generated blueprint must pass. False also where scratch refuses; the caller tells that from scratch's
+   failed. */
+bool zp_field_flyable(const zp_field* f, dd_arena* scratch);
 
 float zp_field_sample(const zp_field* f, zp_vec2 p);
 zp_vec2 zp_field_gradient(const zp_field* f, zp_vec2 p);
@@ -191,6 +195,10 @@ static inline bool zp_field_solid(const zp_field* f, zp_vec2 p)
 {
 	return zp_field_sample(f, p) > 0.0f;
 }
+/* True when no point of the segment from a to b is solid, as zp_field_solid reads the field. The walk is exact: it visits each
+   grid cell the segment crosses and tests the bilinear field over the piece inside it, so a wall thinner than a cell cannot be
+   stepped over. Line of sight and blasts both use it. */
+bool zp_field_segment_clear(const zp_field* f, zp_vec2 a, zp_vec2 b);
 /* Cheap sphere cast used by ship, pod and bullet collision. */
 bool zp_field_sphere_hit(const zp_field* f, zp_vec2 p, float radius, zp_vec2* normal_out, float* depth_out);
 float zp_field_at(const zp_field* f, int32_t x, int32_t y);

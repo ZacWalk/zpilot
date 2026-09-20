@@ -93,7 +93,7 @@ static dd_status sink_post(void* ctx, uint64_t token, uint64_t generation, dd_vi
 	{
 		zp_record_note note;
 		memcpy(&note, payload.p, sizeof note);
-		heard.attempt = note.attempt;
+		heard.attempt = note.attempt.number;
 		heard.saved = note.saved;
 		heard.well_formed = true;
 	}
@@ -125,7 +125,7 @@ static dd_status sink_post_block(void* ctx, uint64_t token, uint64_t generation,
 	    dd_block_check(bytes, ZP_RECORD_MAGIC, ZP_RECORD_VERSION) != NULL)
 	{
 		const zp_record_result* result = (const zp_record_result*)(const void*)block;
-		heard.attempt = result->attempt;
+		heard.attempt = result->attempt.number;
 		heard.saved = result->saved;
 		heard.record_attempts = result->profile.rows[0].attempts;
 		heard.well_formed = true;

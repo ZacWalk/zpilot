@@ -171,9 +171,9 @@ typedef struct zp_run_stats
 	int32_t objective_score, fuel_score, integrity_score, relic_score;
 	int32_t percent;
 	int32_t medal;
-	bool best;
-	bool save_failed; /* the save of this run's attempt failed; false while it is still being saved */
-	uint32_t attempt; /* the run's attempt, by its number in the session; 0 until the run ends */
+	uint32_t improved; /* ZP_IMPROVED_*: what the run bettered in the record, its score and its relics apart */
+	bool save_failed;  /* the save of this run's attempt failed; false while it is still being saved */
+	uint32_t attempt;  /* the run's attempt, by its number in the session; 0 until the run ends */
 } zp_run_stats;
 
 /* One attempt for the record, as a run ended: its number in the session, which says whether a save's result is still the
@@ -211,7 +211,10 @@ typedef struct zp_game
 	zp_level_spec spec;
 	zp_field field;
 	zp_world world;
+	/* The record as the game holds it: the disk's, as last read, with every attempt counted in it. unsaved is the attempts whose
+	   save failed, which the disk does not hold; they are counted into every record read after, so a later save keeps them. */
 	zp_profile profile;
+	zp_profile unsaved;
 
 	zp_terrain terrain;
 	zp_figure pedestal_figure, fuel_figure, turret_base, turret_barrel, factory_figure, factory_core, mine_figure,
@@ -285,6 +288,8 @@ typedef struct zp_game
 	zp_shock shocks[ZP_SHOCKS];
 
 	float time;
+	float
+		sim_time; /* the flight's simulated seconds: advances only with physics steps, so a pause or a menu does not move it */
 	float msg_time;
 	char msg[96]; /* the HUD's message: copied, since a message may be formatted */
 	const char* new_threat;
@@ -337,10 +342,10 @@ void zp_game_screenshot_saved(zp_game* g, bool saved);
 /* The attempt the last run ended with, once: the record in memory already counts it, and the app saves it off the
    loop thread (writer.h). */
 bool zp_game_take_record(zp_game* g, zp_attempt* out);
-/* What the save of an attempt came to. Only the latest attempt's result is applied: an older one, overtaken by an
-   attempt the record in memory counts and the disk does not yet, changes nothing. record is what the save read from
-   disk, with the attempt counted, and replaces the record in memory; null where nothing was read. */
-void zp_game_record_saved(zp_game* g, uint32_t attempt, bool saved, const zp_profile* record);
+/* What the save of an attempt came to. A save that failed is kept in memory: its attempt stays counted in every record read
+   after it. Only the latest attempt's record replaces the one in memory; an older one, overtaken by a later attempt, changes
+   nothing but that. record is what the save read from disk, with the attempt counted in it; null where nothing was read. */
+void zp_game_record_saved(zp_game* g, const zp_attempt* attempt, bool saved, const zp_profile* record);
 
 /* The state the scripted capture checks its shots against, and the planet index a telemetry reply names. */
 zp_mode zp_game_mode(const zp_game* g);
@@ -356,13 +361,22 @@ size_t zp_game_describe(const zp_game* g, txt_json_writer* json, char* text, siz
 size_t zp_game_describe_telemetry(const zp_game* g, txt_json_writer* json, char* text, size_t cap);
 /* All planets with archetype, unlock status and records, for planet_list. */
 size_t zp_game_describe_planets(const zp_game* g, txt_json_writer* json, char* text, size_t cap);
-/* Launches an unlocked planet (0-based) directly into Playing or Briefing, optionally paused. False for a locked or unknown
-   planet, or where the landing was refused (refusals then counts it). */
+/* Whether leaving a mission in this mode counts its attempt. A lost ship has ended its attempt, so it is counted however the player
+   leaves - by Esc, a restart, the star map or a relaunch. A flight still in the air is abandoned and counts nothing; a run in its
+   results was counted when it ended. Pure, so the rule is tested on its own. */
+bool zp_mission_counts_on_leave(zp_mode mode);
+/* Ends the mission the game is in as leaving it does, so the application can close while the ship is still being lost. */
+void zp_game_end_mission(zp_game* g);
+/* Launches an unlocked planet (0-based) directly into Playing or Briefing, optionally paused. The mission it leaves is ended as
+   zp_mission_counts_on_leave says. False for a locked or unknown planet, or where the landing was refused (refusals then counts
+   it). */
 bool zp_game_launch_planet(zp_game* g, int32_t index, bool briefing, bool pause_after);
+/* Leaves the mission for the star map, ending its attempt as zp_mission_counts_on_leave says. */
 void zp_game_return_to_grid(zp_game* g);
 void zp_game_set_paused(zp_game* g, bool paused);
 void zp_game_set_manual(zp_game* g, bool show);
-/* Lands on the current planet again, from the briefing, a flight or the results. False where the landing was refused. */
+/* Lands on the current planet again, from the briefing, a flight, a loss or the results, ending the attempt it leaves as
+   zp_mission_counts_on_leave says. False where the landing was refused. */
 bool zp_game_restart_planet(zp_game* g, bool pause_after);
 
 #endif

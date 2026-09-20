@@ -325,22 +325,14 @@ void zp_world_apply_blast(zp_world* w, zp_vec2 centre, float radius, float impul
 			d = zp_v2(0, 1);
 			dist = 1e-4f;
 		}
-		/* Rock eats the pressure wave; only the part of the charge with a clear line to the body pushes it. */
-		if (w->field)
+		/* Rock eats the pressure wave; only the part of the charge with a clear line to the body pushes it. The first 2.5 units out
+		   and the last unit in are not tested. */
+		if (w->field && dist > 3.5f)
 		{
-			zp_vec2 step = zp_mul2(zp_div2(d, dist), 2.5f);
-			zp_vec2 p = zp_add2(centre, step);
-			bool blocked = false;
-			/* t walks the ray in exact steps of 2.5 units. */
-			for (float t = 2.5f; t < dist - 1.0f; t += 2.5f, p = zp_add2(p, step))
-			{
-				if (zp_field_solid(w->field, p))
-				{
-					blocked = true;
-					break;
-				}
-			}
-			if (blocked)
+			const zp_vec2 step = zp_div2(d, dist);
+			const zp_vec2 from = zp_add2(centre, zp_mul2(step, 2.5f));
+			const zp_vec2 to = zp_sub2(b->pos, zp_mul2(step, 1.0f));
+			if (!zp_field_segment_clear(w->field, from, to))
 			{
 				continue;
 			}

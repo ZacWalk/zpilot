@@ -292,6 +292,44 @@ static void failed_replacement_keeps_destination(dd_test* t)
 	fixture_close();
 }
 
+/* An attempt reports whether it bettered the score, the relics or both, so a relic-only run can be named as such. */
+static void apply_reports_score_and_relics_apart(dd_test* t)
+{
+	zp_profile p;
+	memset(&p, 0, sizeof p);
+	DD_EXPECT_EQ_U64(t, ZP_IMPROVED_SCORE, zp_profile_apply(&p, 0, 40, 0, false));
+	DD_EXPECT_EQ_U64(t, ZP_IMPROVED_RELICS, zp_profile_apply(&p, 0, 30, 2, false));
+	DD_EXPECT_EQ_U64(t, ZP_IMPROVED_SCORE | ZP_IMPROVED_RELICS, zp_profile_apply(&p, 0, 50, 3, true));
+	DD_EXPECT_EQ_U64(t, ZP_IMPROVED_NONE, zp_profile_apply(&p, 0, 50, 3, false));
+}
+
+/* Attempts counted apart and absorbed into a record read later give the record that counting them in order would have: the counts
+   add, and the best scores and relics keep the larger. */
+static void counted_attempts_absorb_as_applied(dd_test* t)
+{
+	zp_profile disk, direct, counted, merged;
+	memset(&disk, 0, sizeof disk);
+	memset(&counted, 0, sizeof counted);
+	(void)zp_profile_apply(&disk, 0, 30, 1, false);
+	direct = disk;
+	(void)zp_profile_apply(&direct, 0, 60, 0, true);
+	(void)zp_profile_apply(&direct, 0, 20, 2, false);
+	(void)zp_profile_apply(&direct, 3, 10, 0, false);
+	(void)zp_profile_apply(&counted, 0, 60, 0, true);
+	(void)zp_profile_apply(&counted, 0, 20, 2, false);
+	(void)zp_profile_apply(&counted, 3, 10, 0, false);
+	merged = disk;
+	zp_profile_absorb(&merged, &counted);
+	for (int32_t i = 0; i < ZP_PLANET_COUNT; ++i)
+	{
+		const zp_planet_record* want = zp_profile_at_c(&direct, i);
+		const zp_planet_record* got = zp_profile_at_c(&merged, i);
+		DD_EXPECT_EQ_U64(t, want->attempts, got->attempts);
+		DD_EXPECT(t, want->attempted == got->attempted && want->completed == got->completed);
+		DD_EXPECT(t, want->best_score == got->best_score && want->medal == got->medal && want->relics == got->relics);
+	}
+}
+
 static const dd_test_case kRecordCases[] = {
 	{"legacy_record_is_read_not_written", legacy_record_is_read_not_written},
 	{"corrupt_record_does_not_resurrect_legacy", corrupt_record_does_not_resurrect_legacy},
@@ -301,6 +339,8 @@ static const dd_test_case kRecordCases[] = {
 	{"non_ascii_folder_is_kept", non_ascii_folder_is_kept},
 	{"read_only_record_saves_nothing", read_only_record_saves_nothing},
 	{"failed_replacement_keeps_destination", failed_replacement_keeps_destination},
+	{"apply_reports_score_and_relics_apart", apply_reports_score_and_relics_apart},
+	{"counted_attempts_absorb_as_applied", counted_attempts_absorb_as_applied},
 };
 
 const dd_test_suite zp_record_suite = {"record", kRecordCases, sizeof kRecordCases / sizeof kRecordCases[0]};
