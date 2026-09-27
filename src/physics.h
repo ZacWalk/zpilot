@@ -63,7 +63,7 @@ typedef struct zp_body
 	zp_vec2 force;
 	float torque;
 
-	/* Largest contact impulse seen during the last step. The game reads this for shield cost, damage, dust and audio, so impacts
+	/* Largest contact impulse seen during the last step. The game reads this for hull damage, dust and audio, so impacts
 	   never need a special case. */
 	float impact;
 	zp_vec2 impact_pos, impact_normal;
@@ -157,7 +157,13 @@ static inline int32_t zp_world_joint_count(const zp_world* w)
 /* Returns the body's slot: a freed one reused first, else the next; -1 where the world's arena refuses, which sets its failed
    flag. The joints return a joint's slot, or -1 the same way. */
 int32_t zp_world_add_body(zp_world* w, zp_body b, float density);
+/* Wakes every other body, as any of them may have been resting on this one, or on one that was. */
 void zp_world_remove_body(zp_world* w, int32_t i);
+/* The distance from p to the body's surface, a polygon's contact skin included: negative inside. The nearest point of the
+   surface and the direction out of it are written where asked for. */
+float zp_body_gap(const zp_body* b, zp_vec2 p, zp_vec2* point, zp_vec2* normal);
+/* Whether a circle meets the body's shape, a polygon's contact skin included. */
+bool zp_body_touches_circle(const zp_body* b, zp_vec2 centre, float radius);
 int32_t zp_world_add_distance(zp_world* w, int32_t a, int32_t b, zp_vec2 local_a, zp_vec2 local_b, float rest,
                               bool rope, float break_impulse);
 int32_t zp_world_add_pin(zp_world* w, int32_t a, zp_vec2 world_point, float break_impulse);
@@ -165,6 +171,8 @@ void zp_world_remove_joint(zp_world* w, int32_t j);
 void zp_world_wake(zp_world* w, int32_t i);
 void zp_world_apply_impulse(zp_world* w, int32_t i, zp_vec2 impulse, zp_vec2 at);
 void zp_world_apply_force(zp_world* w, int32_t i, zp_vec2 f);
+/* A force for this step at a world point, turning the body as well; wakes it. */
+void zp_world_apply_force_at(zp_world* w, int32_t i, zp_vec2 f, zp_vec2 at);
 /* Radial shove with a smooth falloff. Blocked by rock, so a charge set off around a corner shakes the walls and nothing else. */
 void zp_world_apply_blast(zp_world* w, zp_vec2 centre, float radius, float impulse);
 void zp_world_step(zp_world* w, float dt);

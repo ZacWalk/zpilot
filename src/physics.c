@@ -193,6 +193,10 @@ void zp_world_remove_body(zp_world* w, int32_t i)
 	}
 	/* Refused, the slot is only never reused; the arena's failed flag says so. */
 	(void)zp_list_append(&w->free_bodies, w->arena, &i, sizeof i);
+	for (int32_t k = 0; k < zp_world_body_count(w); ++k)
+	{
+		zp_world_wake(w, k);
+	}
 }
 
 static int32_t add_joint(zp_world* w, zp_joint j)
@@ -295,6 +299,18 @@ void zp_world_apply_impulse(zp_world* w, int32_t i, zp_vec2 impulse, zp_vec2 at)
 	b->ang_vel += zp_cross2(zp_sub2(at, b->pos), impulse) * b->inv_i;
 	b->asleep = false;
 	b->sleep_time = 0;
+}
+
+void zp_world_apply_force_at(zp_world* w, int32_t i, zp_vec2 f, zp_vec2 at)
+{
+	if (!zp_world_valid(w, i) || zp_body_static(zp_world_body_c(w, i)))
+	{
+		return;
+	}
+	zp_body* b = zp_world_body(w, i);
+	b->force = zp_add2(b->force, f);
+	b->torque += zp_cross2(zp_sub2(at, b->pos), f);
+	zp_world_wake(w, i);
 }
 
 void zp_world_apply_force(zp_world* w, int32_t i, zp_vec2 f)
@@ -439,6 +455,60 @@ static zp_vec2 closest_on_segment(zp_vec2 a, zp_vec2 b, zp_vec2 p)
 		return a;
 	}
 	return zp_add2(a, zp_mul2(ab, zp_clampf(zp_dot2(zp_sub2(p, a), ab) / l2, 0.0f, 1.0f)));
+}
+
+float zp_body_gap(const zp_body* b, zp_vec2 p, zp_vec2* point, zp_vec2* normal)
+{
+	const zp_vec2 d = zp_sub2(p, b->pos);
+	zp_vec2 n = zp_v2(0, 1);
+	float gap;
+	if (b->shape.kind == ZP_SHAPE_CIRCLE)
+	{
+		const float dist = zp_length2(d);
+		if (dist > 1e-5f)
+		{
+			n = zp_div2(d, dist);
+		}
+		gap = dist - b->shape.radius;
+	}
+	else
+	{
+		const zp_vec2 local = zp_rotate2(d, -b->ang);
+		float best = FLT_MAX;
+		zp_vec2 away = zp_v2(0, 0), face = n;
+		bool inside = true;
+		for (int32_t i = 0; i < b->shape.count; ++i)
+		{
+			const zp_vec2 a = b->shape.v[i];
+			const zp_vec2 e = zp_sub2(local, closest_on_segment(a, b->shape.v[(i + 1) % b->shape.count], local));
+			const float l2 = zp_length_sq2(e);
+			if (l2 < best)
+			{
+				best = l2;
+				away = e;
+				face = b->shape.n[i];
+			}
+			inside = inside && zp_dot2(zp_sub2(local, a), b->shape.n[i]) <= 0.0f;
+		}
+		const float dist = sqrtf(best);
+		n = zp_rotate2(inside || dist < 1e-5f ? face : zp_div2(away, dist), b->ang);
+		gap = (inside ? -dist : dist) - b->shape.radius;
+	}
+	if (point)
+	{
+		*point = zp_sub2(p, zp_mul2(n, gap));
+	}
+	if (normal)
+	{
+		*normal = n;
+	}
+	return gap;
+}
+
+bool zp_body_touches_circle(const zp_body* b, zp_vec2 centre, float radius)
+{
+	const float bound = b->shape.bound + b->shape.radius + radius;
+	return zp_length_sq2(zp_sub2(centre, b->pos)) < bound * bound && zp_body_gap(b, centre, NULL, NULL) < radius;
 }
 
 /* A refused contact is left out of this step; the arena's failed flag says so, and the game ends the run on it. */

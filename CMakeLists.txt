@@ -49,8 +49,8 @@ endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/dd-c.cmake")
 
 # libdesktop's and libfiles' pins are in cmake/dd-dependencies.json. A sibling ../libdesktop or ../libfiles checkout is
-# built in its place when there is one, so a local edit there reaches this build at once. The pins are revisions with
-# C++ APIs, so a clone without the siblings, such as CI's, stops at the check for pf_run and lf_encode_png below.
+# built in its place when there is one, so a local edit there reaches this build at once; CI and a
+# fresh clone build the pins. The check for pf_run and lf_encode_png below stops a checkout older than the C APIs.
 option(DD_SIBLINGS "Build a dependency from the sibling checkout its declaration names, where one exists" ON)
 include(FetchContent)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies.cmake")
@@ -79,7 +79,7 @@ if(EXISTS "${_zp_platform_header}" AND EXISTS "${_zp_encode_header}")
 endif()
 if(NOT _zp_platform_api OR NOT _zp_encode_api)
     message(FATAL_ERROR "zpilot needs the C APIs of libdesktop and libfiles. "
-        "The older C++ revisions cannot build this port; use the C-port siblings or update the pins to published C revisions.")
+        "The selected revisions have the older C++ APIs: update the sibling checkouts or the pins.")
 endif()
 
 # The icon is drawn by tools/generate_icon.py, with no imported artwork. It is drawn as the build is configured, since

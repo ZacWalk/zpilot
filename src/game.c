@@ -23,16 +23,26 @@ static const float kFixedDt = 1.0f / 120.0f;
 /* Camera throw at full shake, in world units. Twice this made a big blast throw the view so far the player lost the ship. */
 static const float kShakeDistance = 1.6f;
 
-/* The shield capacitor is the mistake budget. Fuel is the only thing the player spends, and it feeds both the engines and this - so
-   "how clumsy can I afford to be" and "can I get out" are the same question. */
+/* The field pushes and the hull gets hurt. The field is a spring round the ship that comes back for fuel, so "how clumsy can I
+   afford to be" and "can I get out" are the same question; the hull never comes back, and pays only for what the field could not
+   turn away: too fast, too drained or offline. */
 static const float kShieldMax = 100.0f;
-static const float kShieldRecharge = 17.0f; /* points per second */
+static const float kShieldRecharge = 22.0f; /* points per second */
 static const float kShieldFuelCost = 0.15f; /* fuel burned per shield point */
-static const float kShieldBudget = 260.0f;  /* spending this much scores zero integrity */
+static const float kPushReach = 7.5f;       /* how far from the hull the field meets a surface */
+static const float kPushStiff = 2.0f;
+static const float kPushPeak =
+	180.0f; /* the hardest push, in units/s2: with kPushReach it stops a dive at about kSoftSpeed, and no faster */
+static const float kPushFree =
+	8.0f; /* a push this gentle costs nothing: drifting past rock and resting on it, on the heaviest planet */
+static const float kPushCost = 1.4f;  /* shield points per unit/s of push beyond that */
+static const float kPushFull = 25.0f; /* below this much field the push fades with it */
 static const float kBulletShieldCost = 4.0f;
-static const float kImpactFree = 22.0f; /* contact impulse absorbed for nothing */
+static const float kHullMax = 100.0f;
+static const float kBulletHullCost = 6.0f;
+static const float kImpactFree = 22.0f; /* contact impulse the landing skids absorb for nothing */
 static const float kImpactScale = 0.40f;
-static const float kHardHit = 25.0f; /* shield cost that knocks the emitter offline */
+static const float kHardHit = 25.0f; /* hull damage that knocks the emitter offline */
 static const float kLockout = 2.5f;
 /* Every landing starts the game's one random source from this seed, so a planet plays the same whatever was flown before it. */
 static const uint32_t kLandingSeed = 99991u;
@@ -471,7 +481,7 @@ static bool start_planet(zp_game* g, int32_t index)
 	}
 	else if (!g->met_drone && g->drones.len > 0)
 	{
-		g->new_threat = "NEW - HUNTER DRONES: THEY RAM. THE FIELD SWATS THEM";
+		g->new_threat = "NEW - HUNTER DRONES: THEY RAM. SHOOT THEM FIRST";
 		g->met_drone = true;
 	}
 	else if (!g->met_well)
@@ -516,16 +526,19 @@ static bool start_planet(zp_game* g, int32_t index)
 	g->ship_ang_vel = 0;
 	g->fuel = kFuelMax;
 	g->shield = kShieldMax;
+	g->hull = kHullMax;
 	g->shield_lock = 0;
+	g->shield_pause = 0;
 	g->shield_flash = 0;
 	g->shield_prox = 0;
+	g->shield_push = zp_v2(0, 0);
 	g->dilation = 100;
 	g->invuln = 1.6f;
 	g->gun_cooldown = 0;
 	g->fire_press = false;
 	g->tractor_press = false;
 	g->orb_released_while_held = false;
-	g->thrusting = g->retro = g->overcharge = g->tractor = false;
+	g->thrusting = g->retro = g->tractor = false;
 	g->slow_mo = false;
 	g->msg_time = 0;
 	g->thrust_vis = g->retro_vis = g->shield_vis = 0;
@@ -568,7 +581,8 @@ bool zp_game_init(zp_game* g, const zp_keys* keys, const dd_allocator* alloc)
 	g->ship_body = -1;
 	g->pod_body = -1;
 	g->fuel = 100;
-	g->shield = 100;
+	g->shield = kShieldMax;
+	g->hull = kHullMax;
 	g->dilation = 100;
 	g->time_scale = 1.0f;
 	g->cam_dist = 80.0f;
@@ -725,7 +739,8 @@ static const char* objective(const zp_game* g)
 	{
 		return "BREAK THE FACTORY";
 	}
-	return "CLIMB OUT THE TOP";
+	/* Let go of: leaving without it abandons the mission. */
+	return "TRACTOR THE ORB";
 }
 
 /* ---- The agent's descriptions. The JSON is the game's own; the text is the same sentence the screen would speak. ---- */
@@ -845,10 +860,12 @@ size_t zp_game_describe(const zp_game* g, txt_json_writer* json, char* text, siz
 		jint(json, "score", score);
 		jint(json, "fuel", (int)g->fuel);
 		jint(json, "field", (int)g->shield);
+		jint(json, "hull", (int)ceilf(g->hull));
 		jbool(json, "paused", g->paused);
 		jbool(json, "manual", g->show_help);
 		len = text_grew(len, snprintf(text_at(text, cap, len), text_room(cap, len),
-		                              ": score %d%%, fuel %d%%, field %d%%", score, (int)g->fuel, (int)g->shield));
+		                              ": score %d%%, fuel %d%%, field %d%%, hull %d%%", score, (int)g->fuel,
+		                              (int)g->shield, (int)ceilf(g->hull)));
 		if (g->mode == ZP_MODE_PLAYING)
 		{
 			jtext(json, "objective", objective(g));
@@ -947,7 +964,6 @@ size_t zp_game_describe_telemetry(const zp_game* g, txt_json_writer* json, char*
 	jnum(json, "wall_clearance", round1(clearance));
 	jnum(json, "dilation", round1((double)g->dilation));
 	jbool(json, "tractor", g->tractor);
-	jbool(json, "shield", g->overcharge);
 	txt_json_writer_end_object(json);
 
 	jkey(json, "orb");
@@ -1189,7 +1205,7 @@ static void update_grid(zp_game* g)
 }
 
 /* The score rubric, in one place so the live HUD number and the results screen can never drift apart. */
-static void rubric(bool orb_reached, bool orb_out, bool reactor_killed, bool has_reactor, float fuel, float spent,
+static void rubric(bool orb_reached, bool orb_out, bool reactor_killed, bool has_reactor, float fuel, float hull,
                    int32_t relics, int32_t* obj, int32_t* fuel_s, int32_t* integ, int32_t* rel_s)
 {
 	int32_t o = 0;
@@ -1208,7 +1224,7 @@ static void rubric(bool orb_reached, bool orb_out, bool reactor_killed, bool has
 	}
 	*obj = o;
 	*fuel_s = (int32_t)(20.0f * zp_saturatef(fuel / kFuelMax) + 0.5f);
-	*integ = (int32_t)(20.0f * zp_saturatef(1.0f - spent / kShieldBudget) + 0.5f);
+	*integ = (int32_t)(20.0f * zp_saturatef(hull / kHullMax) + 0.5f);
 	*rel_s = (int32_t)(10.0f * ((float)relics / 3.0f) + 0.5f);
 }
 
@@ -1217,8 +1233,8 @@ static void rubric(bool orb_reached, bool orb_out, bool reactor_killed, bool has
 static int32_t live_score(const zp_game* g)
 {
 	int32_t o, fu, in, re;
-	rubric(g->run.orb_reached, g->run.orb_extracted, g->run.reactor_killed, g->spec.reactor_hits > 0, g->fuel,
-	       g->run.shield_spent, g->run.relics, &o, &fu, &in, &re);
+	rubric(g->run.orb_reached, g->run.orb_extracted, g->run.reactor_killed, g->spec.reactor_hits > 0, g->fuel, g->hull,
+	       g->run.relics, &o, &fu, &in, &re);
 	return zp_mini(100, o + fu + in + re);
 }
 
@@ -1227,9 +1243,9 @@ static int32_t live_score(const zp_game* g)
 static void grade(zp_game* g)
 {
 	g->run.fuel_left = g->fuel;
-	rubric(g->run.orb_reached, g->run.orb_extracted, g->run.reactor_killed, g->spec.reactor_hits > 0, g->fuel,
-	       g->run.shield_spent, g->run.relics, &g->run.objective_score, &g->run.fuel_score, &g->run.integrity_score,
-	       &g->run.relic_score);
+	g->run.hull_left = g->hull;
+	rubric(g->run.orb_reached, g->run.orb_extracted, g->run.reactor_killed, g->spec.reactor_hits > 0, g->fuel, g->hull,
+	       g->run.relics, &g->run.objective_score, &g->run.fuel_score, &g->run.integrity_score, &g->run.relic_score);
 
 	if (!g->run.completed)
 	{
@@ -1265,6 +1281,7 @@ static void update_audio(zp_game* g)
 	const bool playing = g->mode == ZP_MODE_PLAYING && !g->paused && !g->show_help;
 	g->audio_state.thrust = playing ? zp_maxf(g->thrust_vis, g->retro_vis * 0.6f) * (g->slow_mo ? 0.55f : 1.0f) : 0.0f;
 	g->audio_state.tractor = playing && g->tractor ? (g->pod_attached ? 1.0f : 0.55f) : 0.0f;
+	g->audio_state.field = playing ? zp_length2(g->shield_push) : 0.0f;
 	g->audio_state.tractor_tension = zp_saturatef(g->tether_tension * 0.5f);
 
 	int32_t intensity = 1;
@@ -1272,7 +1289,7 @@ static void update_audio(zp_game* g)
 	{
 		intensity = 0;
 	}
-	else if (g->mode == ZP_MODE_PLAYING && (g->reactor_hits > 0 || g->shield < 45.0f))
+	else if (g->mode == ZP_MODE_PLAYING && (g->reactor_hits > 0 || g->shield < 45.0f || g->hull < 45.0f))
 	{
 		intensity = 2;
 	}
@@ -1484,7 +1501,8 @@ static void update_bullets(zp_game* g, float dt);
 static void update_turrets(zp_game* g, float dt);
 static void update_mines(zp_game* g, float dt);
 static void update_drones(zp_game* g, float dt);
-static void shield_hit(zp_game* g, float cost, zp_vec2 at, bool hard);
+static float field_absorb(zp_game* g, float cost, zp_vec2 at);
+static void hull_hit(zp_game* g, float damage, zp_vec2 at, zp_vec2 away, const char* reason);
 
 static void simulate(zp_game* g, float dt)
 {
@@ -1534,16 +1552,11 @@ static void simulate(zp_game* g, float dt)
 	g->ship_vel = sb->vel;
 	g->pod_pos = zp_world_body(&g->world, g->pod_body)->pos;
 
-	/* Everything the ship ran into this step, converted into shield cost. Rock, crates, boulders and tanks all arrive through the same door. */
-	if (g->mode == ZP_MODE_PLAYING && sb->impact > kImpactFree)
+	/* A contact is what the field could not push away, so it goes straight to the hull. Rock, crates, tanks and the orb all arrive
+	   through the same door. */
+	if (sb->impact > kImpactFree)
 	{
-		const float cost = (sb->impact - kImpactFree) * kImpactScale;
-		const zp_vec2 at = sb->impact_pos;
-		const zp_vec2 n = sb->impact_normal;
-		emit(g, at, zp_mul2(n, 12.0f), (int32_t)zp_clampf(cost * 0.6f, 3.0f, 26.0f), zp_v3(0.8f, 2.2f, 3.2f),
-		     zp_v3(0.2f, 0.4f, 0.9f), 0.4f, 1.2f, 0.15f, 0.5f, 1.6f, 18.0f, false, 0);
-		g->shake = zp_maxf(g->shake, zp_saturatef(cost / 60.0f) * 0.8f);
-		shield_hit(g, cost, at, cost > kHardHit);
+		hull_hit(g, (sb->impact - kImpactFree) * kImpactScale, sb->impact_pos, sb->impact_normal, "HULL CRUSHED");
 	}
 
 	update_props(g, dt);
@@ -1643,6 +1656,73 @@ static void push_bullet(zp_game* g, zp_bullet b)
 	}
 }
 
+/* The field's push off a surface at this gap from the hull, one over distance squared: a cushion that can be felt before it bites. */
+static float push_at(float gap)
+{
+	if (gap >= kPushReach)
+	{
+		return 0.0f;
+	}
+	const float near = zp_maxf(gap, 0.45f);
+	return zp_minf(kPushStiff * (kPushReach * kPushReach / (near * near) - 1.0f), kPushPeak);
+}
+
+/* The field's push off one body, which takes the equal and opposite one. A loose body gives way, so the pair part as fast as the
+   ship leaves rock; one still held pushes back like rock. Adds to push, and returns how hard this one was. */
+static float push_off(zp_game* g, const zp_body* ship, int32_t body, bool held, float strength, zp_vec2* push)
+{
+	const zp_body* other = zp_world_body_c(&g->world, body);
+	if (!zp_body_touches_circle(other, ship->pos, kShipRadius + kPushReach))
+	{
+		return 0.0f;
+	}
+	zp_vec2 at, n;
+	const float gap = zp_body_gap(other, ship->pos, &at, &n) - kShipRadius;
+	const float share = held ? 1.0f : other->mass / (other->mass + ship->mass);
+	const float a = strength * share * push_at(gap);
+	*push = zp_add2(*push, zp_mul2(n, a));
+	zp_world_apply_force_at(&g->world, body, zp_mul2(n, -a * ship->mass), at);
+	return a;
+}
+
+/* Holds the ship off everything solid: rock, props and the orb. The field pays for the change of speed it gives, so leaning on it is free and stopping a
+   dive is not, and its last quarter pushes weaker and weaker: the bubble goes soft before it goes. */
+static void repel(zp_game* g, zp_body* b, float dt)
+{
+	zp_vec2 push = zp_v2(0, 0);
+	float effort = 0.0f;
+	if (g->shield_lock <= 0.0f && g->shield > 0.0f)
+	{
+		const float strength = zp_saturatef(g->shield / kPushFull);
+		const zp_vec2 grad = zp_field_gradient(&g->field, b->pos);
+		const float gl = zp_length2(grad);
+		if (gl > 1e-4f)
+		{
+			const float a = strength * push_at(-zp_field_sample(&g->field, b->pos) / gl - kShipRadius);
+			push = zp_mul2(grad, -a / gl);
+			effort = a;
+		}
+		for (size_t i = 0; i < g->props.len; ++i)
+		{
+			const zp_prop* p = &((const zp_prop*)g->props.p)[i];
+			if (!p->alive || !zp_world_valid(&g->world, p->body))
+			{
+				continue;
+			}
+			const bool held = (p->joint_a >= 0 && zp_world_joint(&g->world, p->joint_a)->alive) ||
+			                  (p->joint_b >= 0 && zp_world_joint(&g->world, p->joint_b)->alive);
+			effort += push_off(g, b, p->body, held, strength, &push);
+		}
+		effort += push_off(g, b, g->pod_body, false, strength, &push);
+		b->force = zp_add2(b->force, zp_mul2(push, b->mass));
+		g->shield = zp_maxf(0.0f, g->shield - zp_maxf(0.0f, effort - kPushFree) * kPushCost * dt);
+	}
+	g->shield_prox = zp_maxf(zp_maxf(0.0f, g->shield_prox - dt * 3.0f), zp_saturatef(effort * 0.0375f));
+	const float hard = zp_length2(push);
+	const zp_vec2 toward = hard > 1e-4f ? zp_mul2(push, -zp_saturatef((hard - kPushFree) * 0.03f) / hard) : push;
+	g->shield_push = zp_lerp2(g->shield_push, toward, zp_damp(14.0f, dt));
+}
+
 static void update_ship(zp_game* g, float dt)
 {
 	if (g->mode != ZP_MODE_PLAYING)
@@ -1661,7 +1741,6 @@ static void update_ship(zp_game* g, float dt)
 
 	g->thrusting = zp_input_down(g->keys, ZP_KEY_UP) && g->fuel > 0.0f;
 	g->retro = zp_input_down(g->keys, ZP_KEY_DOWN) && g->fuel > 0.0f && !g->thrusting;
-	g->overcharge = zp_input_down(g->keys, ZP_KEY_SHIELD) && g->fuel > 0.0f;
 	g->tractor = zp_input_down(g->keys, ZP_KEY_TRACTOR);
 
 	if (g->thrusting)
@@ -1692,13 +1771,14 @@ static void update_ship(zp_game* g, float dt)
 		g->fuel -= 1.2f * dt;
 	}
 
-	/* The field comes back on its own, paid for out of the same tank that runs the engines. A heavy knock puts it out for a moment first. */
+	/* The field comes back on its own, paid for out of the same tank that runs the engines. A heavy knock puts it out for a moment first, and
+	   a lighter hit only holds the recharge back. */
 	g->shield_lock = zp_maxf(0.0f, g->shield_lock - dt);
-	if (g->shield_lock <= 0.0f && g->shield < kShieldMax && g->fuel > 0.0f)
+	g->shield_pause = zp_maxf(0.0f, g->shield_pause - dt);
+	if (g->shield_lock <= 0.0f && g->shield_pause <= 0.0f && g->shield < kShieldMax && g->fuel > 0.0f)
 	{
-		const float rate = kShieldRecharge * (g->overcharge ? 2.8f : 1.0f);
-		float add = zp_minf(rate * dt, kShieldMax - g->shield);
-		float cost = add * kShieldFuelCost * (g->overcharge ? 1.7f : 1.0f);
+		float add = zp_minf(kShieldRecharge * dt, kShieldMax - g->shield);
+		float cost = add * kShieldFuelCost;
 		if (cost > g->fuel)
 		{
 			add *= g->fuel / zp_maxf(cost, 1e-4f);
@@ -1707,32 +1787,10 @@ static void update_ship(zp_game* g, float dt)
 		g->shield += add;
 		g->fuel -= cost;
 	}
-	/* Wall repulsion, one over distance squared. The last couple of metres are a cushion you can feel rather than a cliff you fall off, and
-	   holding the ship against rock costs field - which is why hugging a wall is expensive. */
-	g->shield_prox = zp_maxf(0.0f, g->shield_prox - dt * 3.0f);
-	if (g->shield_lock <= 0.0f && g->shield > 1.0f)
-	{
-		const float sdf = zp_field_sample(&g->field, g->ship_pos);
-		const zp_vec2 grad = zp_field_gradient(&g->field, g->ship_pos);
-		const float gl = zp_length2(grad);
-		if (gl > 1e-4f)
-		{
-			const float reach = 7.5f;
-			const float gap = zp_maxf(-sdf / gl - kShipRadius, 0.45f);
-			if (gap < reach)
-			{
-				const float k = zp_minf((reach * reach) / (gap * gap) - 1.0f, 90.0f);
-				b->force = zp_add2(b->force, zp_mul2(zp_mul2(grad, -1.0f / gl), k * 1.6f * b->mass));
-				g->shield_prox = zp_maxf(g->shield_prox, zp_saturatef(k * 0.06f));
-				g->shield = zp_maxf(0.0f, g->shield - zp_saturatef(k * 0.05f) * 3.0f * dt);
-			}
-		}
-	}
+	repel(g, b, dt);
 
 	/* Almost invisible until it does something. A field you can always see is wallpaper; one that flares on a hit is information. */
-	const float bubble = g->shield_lock > 0.0f ? 0.0f
-	                                           : 0.045f + g->shield_flash * 1.10f + g->shield_prox * 0.90f +
-	                                                 (g->overcharge ? 0.65f : 0.0f);
+	const float bubble = g->shield_lock > 0.0f ? 0.0f : 0.045f + g->shield_flash * 1.10f + g->shield_prox * 0.90f;
 	g->shield_vis = zp_lerpf(g->shield_vis, bubble, zp_damp(14.0f, dt));
 
 	/* Emergency reserve: never leaves the player completely stranded. */
@@ -1954,10 +2012,7 @@ static int32_t prop_at(const zp_game* g, zp_vec2 p, float radius)
 		{
 			continue;
 		}
-		const zp_body* b = zp_world_body_c(&g->world, pr->body);
-		const float r = b->shape.kind == ZP_SHAPE_CIRCLE ? b->shape.radius : b->shape.bound * 0.8f;
-		const float sum = r + radius;
-		if (zp_length_sq2(zp_sub2(p, b->pos)) < sum * sum)
+		if (zp_body_touches_circle(zp_world_body_c(&g->world, pr->body), p, radius))
 		{
 			return (int32_t)i;
 		}
@@ -2213,31 +2268,31 @@ static bool hit_enemy_bullet(zp_game* g, zp_bullet* b)
 		hurt_prop(g, &((zp_prop*)g->props.p)[(size_t)pi], 1.2f);
 		return true;
 	}
-	const float rad = g->shield_lock > 0 ? kShipRadius + 0.5f : 3.2f;
+	/* A field too weak to turn a shot lets it fly on to the hull. */
+	const bool live = g->shield_lock <= 0.0f && g->shield > kBulletShieldCost + 1.0f;
+	const float rad = live ? 3.2f : kShipRadius + 0.5f;
 	if (zp_length2(zp_sub2(b->p, g->ship_pos)) >= rad || g->invuln > 0)
 	{
 		return false;
 	}
 
 	const zp_vec2 n = zp_normalize2(zp_sub2(b->p, g->ship_pos));
-	const bool live = g->shield_lock <= 0.0f && g->shield > kBulletShieldCost + 1.0f;
-	if (live && zp_dot2(b->v, n) < 0.0f)
+	if (live)
 	{
 		/* A field deflects; it does not swallow. The shot comes back out still lethal, and can kill whatever fired it. */
+		const float inward = zp_minf(0.0f, zp_dot2(b->v, n));
 		b->p = zp_add2(g->ship_pos, zp_mul2(n, rad + 0.4f));
-		b->v = zp_sub2(b->v, zp_mul2(n, 2.0f * zp_dot2(b->v, n)));
+		b->v = zp_sub2(b->v, zp_mul2(n, 2.0f * inward));
 		b->player = true;
 		b->hue = 0.45f;
 		b->life = zp_maxf(b->life, 1.4f);
 		audio_emit(g, ZP_SFX_SHIELD_HIT, zp_rng_range(&g->rng, 1.25f, 1.55f), 0.85f, 0.0f);
 		emit(g, b->p, zp_mul2(n, 18.0f), 12, zp_v3(0.9f, 2.6f, 3.6f), zp_v3(0.2f, 0.5f, 1.0f), 0.3f, 0.9f, 0.1f, 0.35f,
 		     1.3f, 22.0f, false, 0);
-		shield_hit(g, kBulletShieldCost, b->p, false);
+		(void)field_absorb(g, kBulletShieldCost, b->p);
 		return false;
 	}
-	emit(g, b->p, zp_mul2(n, 14.0f), 10, zp_v3(2.8f, 1.2f, 0.5f), zp_v3(0.8f, 0.2f, 0.1f), 0.3f, 0.9f, 0.1f, 0.35f,
-	     1.6f, 16.0f, false, 0);
-	shield_hit(g, kBulletShieldCost, b->p, false);
+	hull_hit(g, kBulletHullCost, b->p, n, "HULL BREACHED");
 	return true;
 }
 
@@ -2454,8 +2509,8 @@ static void blast(zp_game* g, zp_vec2 at, float radius, float damage, zp_vec3 co
 	if (ds < radius && g->mode == ZP_MODE_PLAYING)
 	{
 		const float k = 1.0f - ds / radius;
-		const float cost = damage * k;
-		shield_hit(g, cost, g->ship_pos, cost > kHardHit);
+		const float through = field_absorb(g, damage * k, g->ship_pos);
+		hull_hit(g, through, g->ship_pos, zp_v2(0, 0), "HULL BREACHED");
 	}
 
 	add_shockwave(g, at, zp_saturatef(radius / 18.0f));
@@ -2467,6 +2522,12 @@ static void detonate_mine(zp_game* g, zp_mine* m)
 	audio_emit(g, ZP_SFX_EXPLODE_SMALL, zp_rng_range(&g->rng, 0.7f, 0.85f), 1.0f, 0.0f);
 	const float s = g->spec.mine_strength;
 	blast(g, m->p, 7.0f + 6.5f * s, 14.0f + 22.0f * s, zp_v3(2.6f, 1.3f, 0.3f));
+}
+
+/* Whether the field throws off mines and drones, as it does while it flares from a hit. Offline there is no field to do it. */
+static bool field_sweeps(const zp_game* g)
+{
+	return g->mode == ZP_MODE_PLAYING && g->shield_lock <= 0.0f && g->shield_flash > 0.25f;
 }
 
 static void update_mines(zp_game* g, float dt)
@@ -2485,15 +2546,14 @@ static void update_mines(zp_game* g, float dt)
 		m->v = zp_add2(m->v, zp_mul2(zp_mul2(well_accel(g, m->p), 1.35f), dt));
 		m->v = zp_mul2(m->v, 1.0f - zp_damp(0.55f, dt));
 
-		/* Overcharging the field sweeps mines aside and cooks the fuse: a panic button that costs fuel, rather than a wall to hide behind. */
-		if ((g->overcharge || g->shield_flash > 0.25f) && g->mode == ZP_MODE_PLAYING)
+		/* A flare throws a mine clear and leaves its fuse alone: the player did not ask for it, so it must only ever help. */
+		if (field_sweeps(g))
 		{
 			const zp_vec2 delta = zp_sub2(m->p, g->ship_pos);
 			const float dist = zp_length2(delta);
 			if (dist < 4.4f && dist > 1e-3f)
 			{
 				m->v = zp_add2(m->v, zp_mul2(delta, 90.0f * dt / dist));
-				m->fuse = zp_minf(m->fuse <= 0 ? 0.30f : m->fuse, 0.30f);
 				emit(g, m->p, zp_v2(0, 0), 2, zp_v3(0.8f, 2.4f, 3.4f), zp_v3(0.2f, 0.5f, 1.0f), 0.3f, 0.8f, 0.1f, 0.3f,
 				     ZP_TAU, 12.0f, false, 0);
 			}
@@ -2633,7 +2693,7 @@ static void update_drones(zp_game* g, float dt)
 		}
 
 		/* Field contact: a hard swat, and it kills. */
-		if ((g->overcharge || g->shield_flash > 0.25f) && dist < 4.2f)
+		if (field_sweeps(g) && dist < 4.2f)
 		{
 			d->hp -= dt * 9.0f;
 			if (dist > 1e-3f)
@@ -2644,7 +2704,8 @@ static void update_drones(zp_game* g, float dt)
 		else if (dist < kShipRadius + 1.8f && g->invuln <= 0)
 		{
 			d->hp = 0;
-			shield_hit(g, 8.0f + 13.0f * ds, d->p, false);
+			const float through = field_absorb(g, 8.0f + 13.0f * ds, d->p);
+			hull_hit(g, through, d->p, zp_v2(0, 0), "HULL BREACHED");
 			zp_world_apply_impulse(&g->world, g->ship_body, zp_mul2(zp_normalize2(d->v), 22.0f), g->ship_pos);
 		}
 
@@ -2794,42 +2855,65 @@ static void kill_ship(zp_game* g, const char* reason)
 	audio_emit(g, ZP_SFX_EXPLODE_BIG, 0.9f, 1.0f, 0.0f);
 }
 
-/* The only route damage takes. Everything - rock, bullets, blasts, drones - arrives here as a cost in shield points, and the ship only dies
-   when the field is already flat. */
-static void shield_hit(zp_game* g, float cost, zp_vec2 at, bool hard)
+/* The field takes what it can of a shot, a blast or a ram, and returns what gets past it. Offline, it takes nothing. */
+static float field_absorb(zp_game* g, float cost, zp_vec2 at)
 {
 	if (g->mode != ZP_MODE_PLAYING || g->invuln > 0 || cost <= 0)
 	{
-		return;
+		return 0.0f;
 	}
-
-	g->run.shield_spent += cost;
-	if (g->shield <= 0.5f)
+	const float taken = g->shield_lock > 0.0f ? 0.0f : zp_minf(cost, g->shield);
+	if (taken <= 0.0f)
 	{
-		kill_ship(g, hard ? "HULL CRUSHED" : "FIELD COLLAPSED");
+		return cost;
+	}
+	g->shield -= taken;
+	g->shield_flash = 1.0f;
+	g->shield_pause = zp_maxf(g->shield_pause, 0.30f);
+	g->shake = zp_maxf(g->shake, zp_saturatef(taken / 60.0f));
+	audio_emit(g, ZP_SFX_SHIELD_HIT, zp_rng_range(&g->rng, 0.8f, 1.15f), zp_saturatef(0.4f + taken / 60.0f), 0.0f);
+	emit(g, at, zp_v2(0, 0), (int32_t)zp_clampf(taken * 0.5f, 6.0f, 24.0f), zp_v3(0.7f, 2.2f, 3.2f),
+	     zp_v3(0.1f, 0.35f, 0.9f), 0.35f, 1.3f, 0.12f, 0.45f, ZP_TAU, 18.0f, false, 0);
+	return cost - taken;
+}
+
+/* The only route damage takes to the ship: rock, props and the orb where they were touched, and what got past the field of anything else. */
+static void hull_hit(zp_game* g, float damage, zp_vec2 at, zp_vec2 away, const char* reason)
+{
+	if (g->mode != ZP_MODE_PLAYING || g->invuln > 0 || damage <= 0)
+	{
+		return;
+	}
+	const bool hard = damage > kHardHit;
+	const int32_t before = (int32_t)ceilf(g->hull);
+	g->hull = zp_maxf(0.0f, g->hull - damage);
+	emit(g, at, zp_mul2(away, 12.0f), (int32_t)zp_clampf(damage, 8.0f, 40.0f), zp_v3(3.2f, 1.9f, 0.8f),
+	     zp_v3(0.9f, 0.2f, 0.05f), 0.3f, 1.1f, 0.15f, 0.6f, 1.8f, 20.0f, true, 0);
+	audio_emit(g, ZP_SFX_HULL_HIT, zp_rng_range(&g->rng, 0.75f, 0.95f), zp_saturatef(0.55f + damage / 50.0f), 0.0f);
+	g->shake = zp_maxf(g->shake, zp_saturatef(0.25f + damage / 45.0f));
+	if (g->hull <= 0.0f)
+	{
+		kill_ship(g, reason);
 		return;
 	}
 
-	g->shield = zp_maxf(0.0f, g->shield - cost);
-	g->shield_flash = 1.0f;
-	audio_emit(g, ZP_SFX_SHIELD_HIT, zp_rng_range(&g->rng, 0.8f, 1.15f), zp_saturatef(0.4f + cost / 60.0f), 0.0f);
-	emit(g, at, zp_v2(0, 0), (int32_t)zp_clampf(cost * 0.5f, 6.0f, 24.0f), zp_v3(0.7f, 2.2f, 3.2f),
-	     zp_v3(0.1f, 0.35f, 0.9f), 0.35f, 1.3f, 0.12f, 0.45f, ZP_TAU, 18.0f, false, 0);
-
+	char buf[64];
+	const int32_t lost = zp_maxi(1, before - (int32_t)ceilf(g->hull));
 	/* A heavy knock takes the emitter offline. Those seconds are the tensest in the game, and the player generated them. */
 	if (hard)
 	{
 		g->shield_lock = kLockout;
 		g->flash = zp_maxf(g->flash, 0.45f);
-		g->flash_col = zp_v3(0.5f, 0.8f, 1.2f);
+		g->flash_col = zp_v3(1.2f, 0.55f, 0.25f);
 		audio_emit(g, ZP_SFX_ALARM, 0.7f, 0.7f, 0.0f);
-		message(g, "FIELD OFFLINE - RECHARGING", 1.6f);
+		snprintf(buf, sizeof buf, "HULL -%d%%   FIELD OFFLINE", (int)lost);
 	}
 	else
 	{
-		g->shield_lock = zp_maxf(g->shield_lock, 0.30f);
+		g->shield_pause = zp_maxf(g->shield_pause, 0.30f);
+		snprintf(buf, sizeof buf, "HULL -%d%%", (int)lost);
 	}
-	g->shake = zp_maxf(g->shake, zp_saturatef(cost / 45.0f));
+	message(g, buf, 1.6f);
 }
 
 static void add_shockwave(zp_game* g, zp_vec2 world, float strength)

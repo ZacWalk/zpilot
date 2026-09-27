@@ -93,6 +93,7 @@ typedef struct zp_writer
 	sys_strand strand;
 	dd_arena encode;   /* where a screenshot's PNG is held until it is written: the strand's alone */
 	uint32_t pictures; /* screenshots waiting or being written, atomic: the owner adds, completion or discard removes */
+	uint32_t pending;  /* jobs accepted and not yet run or discarded, atomic: a job counts until its last act */
 	uint64_t owner;    /* the thread that started it */
 	bool started;
 } zp_writer;

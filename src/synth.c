@@ -675,6 +675,7 @@ static void render_block(zp_synth* s, float* out, int32_t frames)
 	const float thrust_target = s->thrust;
 	const float tractor_target = s->tractor;
 	const float tension_amt = s->tension;
+	const float field_target = s->field;
 	sys_mutex_unlock_exclusive(&s->lock);
 
 	for (size_t i = 0; i < s->scheduled_len;)
@@ -779,6 +780,23 @@ static void render_block(zp_synth* s, float* out, int32_t frames)
 			send += sv * 0.5f;
 		}
 
+		/* The field pushing off a wall: a low, strained hum that climbs as it works harder. Quick to swell, as the push is brief. */
+		s->field_level += (field_target - s->field_level) * 0.004f;
+		if (s->field_level > 0.0005f)
+		{
+			s->field_phase += (74.0f + 88.0f * s->field_level) / sr;
+			if (s->field_phase >= 1.0f)
+			{
+				s->field_phase -= 1.0f;
+			}
+			const float sv = (sinf(ZP_TAU * s->field_phase) * 0.6f + sinf(ZP_TAU * s->field_phase * 2.0f) * 0.3f +
+			                  sinf(ZP_TAU * s->field_phase * 5.0f) * 0.14f * s->field_level) *
+			                 s->field_level * 0.20f;
+			l += sv;
+			r += sv;
+			send += sv * 0.3f;
+		}
+
 		/* Stereo ping-pong delay for a sense of cavern space. */
 		int32_t tap_l = s->delay_pos - 13230;
 		int32_t tap_r = s->delay_pos - 19845;
@@ -860,6 +878,7 @@ bool zp_synth_init(zp_synth* s, const dd_allocator* alloc)
 	s->thrust = 0;
 	s->tractor = 0;
 	s->tension = 0;
+	s->field = 0;
 	s->queue_len = 0;
 	s->scheduled_len = 0;
 	s->last_seed = 0;
@@ -943,6 +962,13 @@ void zp_synth_set_tractor(zp_synth* s, float amount, float tension)
 	sys_mutex_lock_exclusive(&s->lock);
 	s->tractor = zp_saturatef(amount);
 	s->tension = zp_saturatef(tension);
+	sys_mutex_unlock_exclusive(&s->lock);
+}
+
+void zp_synth_set_field(zp_synth* s, float amount)
+{
+	sys_mutex_lock_exclusive(&s->lock);
+	s->field = zp_saturatef(amount);
 	sys_mutex_unlock_exclusive(&s->lock);
 }
 

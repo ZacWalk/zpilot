@@ -121,7 +121,7 @@ It sends a block with the reloaded record when possible, otherwise a copied save
 success or failure note. A refused block is freed by the writer before it falls back to a note. `heard_posted` applies
 results only while the game is ready and the view generation matches; `zp_game_record_saved` takes the attempt each
 result is for, so an older one changes nothing but its failed save, which is still kept. At shutdown `app_stop` drains
-the writer before resetting the record target and freeing the game.
+the writer, waiting until every accepted job has run, before resetting the record target and freeing the game.
 
 The synthesiser's thread (`thread_main`) renders blocks of 512 stereo frames at 44.1 kHz into libdesktop's audio
 stream. It waits while the stream has no room, and keeps a rendered block until the stream takes it, so the music's
@@ -129,10 +129,10 @@ clock advances only with what plays. A refusal while the stream reports room is 
 the stream, sets `audio_failed` and ends, and the game goes on silently. A stream that cannot open leaves the game
 silent from the start.
 
-The loop and synthesiser threads meet in `zp_synth`. After every step `flush_audio` sets the levels (muted, the
-engine, the tractor and its tension, the music's intensity and seed) and moves the step's cues into `zp_synth_play`'s queue of 128,
-which drops a cue when it is full. Every field the game's thread writes is under `lock`, a `sys_mutex` that the
-setters and the render's drain take exclusive and the reads that only look take shared
+The loop and synthesiser threads meet in `zp_synth`. After every step `flush_audio` sets the levels (muted, the engine,
+the tractor and its tension, the field's hum, the music's intensity and seed) and moves the step's cues into
+`zp_synth_play`'s queue of 128, which drops a cue when it is full. Every field the game's thread writes is under `lock`,
+a `sys_mutex` that the setters and the render's drain take exclusive and the reads that only look take shared
 ([locks](../../dd/docs/threads.md#locks)); `stop` and `audio_failed` are read and written through `sys_atomic`.
 `zp_synth_shutdown` sets `stop`, wakes the stream, joins the thread, and then stops and closes the stream.
 
@@ -273,8 +273,8 @@ the usual extras:
   charge set off round a corner shakes the walls and moves nothing beyond them. The line from the charge to each body
   is walked exactly (`zp_field_segment_clear`, the walk that line of sight uses too), so a wall thinner than any
   sampling step still stops the wave. The damage a blast deals in `game.c` goes by distance alone.
-- One impact number. Every body reports the largest contact impulse of the step (`impact`), and shield cost, damage,
-  dust and audio all read it, so rock, a crate and a falling boulder need no special cases.
+- One impact number. Every body reports the largest contact impulse of the step (`impact`), and hull damage, dust
+  and audio all read it, so rock, a crate and a falling boulder need no special cases.
 
 Gravity wells bend every body, not only the ship, which is why they read as part of the world.
 
@@ -283,8 +283,10 @@ nest and a launch pad, depending on where you stand when it goes. Chain reaction
 happens when one blast lights another drum's fuse. A tank goes off only through its fuse (`hurt_prop` lights it,
 `update_props` sets it off), so a chain can never recurse through `blast`.
 
-Damage reaches the ship by one route, `shield_hit`, as a cost in shield points: rock, crates, boulders and tanks
-through the impact, and bullets, blasts and drones through costs of their own.
+Damage reaches the ship by one route, `hull_hit`. A contact goes straight there, because the field had its chance to
+push and could not: rock, props and the orb all arrive as the impact, whose first 22 (`kImpactFree`) the landing
+skids absorb. Bullets, blasts and drones carry costs of their own and meet the field first (`field_absorb`);
+only what it could not take reaches the hull.
 
 The orb hangs on a short chain, not one constraint: a tether of 10 (`kTetherLen`), split by three links into four
 rope joints, which resist stretching alone and never break. A single distance joint is a stick; a chain drapes,
@@ -322,13 +324,13 @@ apart, drones at least 52, wells at least 72.
 ## Fuel is the only clock
 
 There is no timer. Nothing on the HUD measures elapsed time, the score has no time term, and being fast is worth
-nothing; the only countdowns are fuses, and the player can see them. The player's single resource is fuel, and it
-feeds two consumers: the engines, which move you, and the field, which pays for your mistakes. So every planet comes
+nothing; the only countdowns are fuses, and the player can see them. The player's one renewable resource is fuel, and
+it feeds two consumers: the engines, which move you, and the field, which pays for your mistakes. So every planet comes
 down to one question: how much fuel am I willing to spend on being clumsy?
 
 The burns, a second: the main engine 6.6, or 8 while hauling the orb, for 1.45 times the thrust; the retro 4.2,
 weaker on purpose, so flip-and-burn is the fast way and nudging back the safe one; the tractor 1.2 while it is held
-or the orb is latched. The field recharges 17 points a second at 0.15 fuel a point. An emergency reserve never leaves
+or the orb is latched. The field recharges 22 points a second at 0.15 fuel a point. An emergency reserve never leaves
 the player completely stranded: below 10, fuel creeps back at 1.8 a second, up to 10.
 
 The score is a percentage, shown live, from one rubric (`rubric`), so the HUD's number and the results screen can
@@ -340,29 +342,42 @@ never drift apart:
 | The orb out | 20, or 35 on a planet with no factory |
 | The factory destroyed | 15 |
 | Fuel left | `20 * sat(fuel / 100)` |
-| Field integrity | `20 * sat(1 - spent / 260)` |
+| Hull integrity | `20 * sat(hull / 100)` |
 | Relics | `10 * found / 3` |
 
-An incomplete run halves the objectives and the relics, scores nothing for fuel or integrity, and earns no medal.
+An incomplete run halves the objectives and the relics, scores nothing for fuel or hull, and earns no medal.
 Gold takes 90, silver 70 and bronze 40.
 
-The field follows from the same idea:
+The field pushes and the hull gets hurt. The field is a springy bubble that comes back for fuel; the hull is the ship,
+nothing in a run gives it back, and at none of it the ship is lost. So the player holds one rule: a collision the field
+can turn away costs field, and one it cannot costs hull. It cannot when the ship comes in too fast, when the field is
+drained, and when it is offline.
 
 - It is automatic, and almost invisible until it does something: a field you can always see is wallpaper, and one
   that flares on a hit is information.
-- It pushes the ship off the walls with an inverse-square force out to 7.5 units, so the last couple of metres are
-  a cushion you can feel rather than a cliff you fall off. Holding the ship against rock costs field, which is why
-  hugging a wall is expensive.
+- It pushes the ship off everything solid, rock, props and the orb alike (`repel`), with an inverse-square force out
+  to 7.5 units, so the last couple of metres are a cushion you can feel rather than a cliff you fall off. A full field
+  stops a dive at about the speed where drag begins to bite (`kSoftSpeed`, 23), so "too fast" means overspeed. A body
+  takes the equal and opposite push: a loose crate or the orb drifts away, and a drum on its legs holds.
+- Pushing costs field for the change of speed it gives (`kPushCost`), so turning round a dive at 20 costs about half
+  of it and a drift past a wall costs nothing. A push no harder than the heaviest planet's gravity is free
+  (`kPushFree`), so a ship can rest on its field.
+- It pushes at full strength until its last quarter (`kPushFull`), then ever more softly: the bubble goes soft before
+  it goes, which is the warning.
+- A push says so: the pushed side of the bubble flares and hums, harder as it works harder. Touching looks and sounds
+  different: warm sparks, a clang, a shake and HULL -12%.
 - It deflects incoming fire rather than swallowing it. The shot is reflected and becomes the player's, as lethal as
   it came and able to kill whatever fired it, for 4 points (`kBulletShieldCost`). A field that absorbed bullets
   would be a hit-point pool with a blue tint.
-- A heavy knock, over 25 points (`kHardHit`), takes the emitter offline for 2.5 seconds: FIELD OFFLINE -
-  RECHARGING. Those seconds are the tensest in the game, and the player generated them. A lighter hit pauses the
-  recharge for 0.3 seconds.
-- The ship dies only when a hit lands with the field already flat: HULL CRUSHED after a heavy one, FIELD COLLAPSED
-  otherwise.
-- Holding the shield key overcharges it, 2.8 times the recharge for 1.7 times the fuel, sweeping mines within 4.4
-  onto a short fuse and killing drones within 4.2: a panic button that costs fuel, rather than a wall to hide behind.
+- With the field offline, or down to its last 5 points, a shot flies on to the hull and costs 6 (`kBulletHullCost`).
+- A heavy knock to the hull, over 25 (`kHardHit`), takes the emitter offline for 2.5 seconds: FIELD OFFLINE. The
+  charge it had is kept but does nothing: no push, no deflection and no recharge. Those seconds are the
+  tensest in the game, and the player generated them. A lighter hit, on either, pauses the recharge for 0.3 seconds.
+- The ship is lost only at no hull: HULL CRUSHED against something solid, HULL BREACHED otherwise. A whole
+  hull survives one bad crash, and seldom two or three.
+- It has no key: the player flies, shoots, hauls and slows time, and the field looks after itself. While it flares from
+  a hit, for a quarter of a second, it throws mines within 4.4 clear and hurts and shoves drones within 4.2. It leaves
+  a mine's fuse alone, because what the player did not ask for must only ever help.
 
 ## One ship, an instant retry
 
@@ -577,9 +592,9 @@ The capture's real record save still runs on the writer strand and is drained at
 `--capture-headless` runs the game in a window the platform opens offscreen: it paints but never takes focus, and
 `offscreen_verified` checks that when the window opens and before every frame, failing the run otherwise. The capture
 does not use the loop's clock (`steps_per_second` 0): `run_capture` pumps the loop once per frame, and `capture_frame`
-sets the keys through `capture_script` (`kScript` and `kTaps`), steps once by hand and takes that frame's shots.
-The script lands on the same frames however long a frame takes to draw. It runs 1701 frames, muted, and takes the fifteen shots
-`kShots` lists - the title, the star map, two briefings, flight, the manual and a planet's results - checking the
+sets the keys through `capture_script` (`kScript` and `kTaps`), steps once by hand and takes that frame's shots. The
+script lands on the same frames however long a frame takes to draw. It runs 1701 frames, muted, and takes the fifteen
+shots `kShots` lists - the title, the star map, two briefings, flight, the manual and a planet's results - checking the
 screen of each.
 
 It exits 0 when every frame and shot is right, 1 when the run fails, and 100 plus the index of a wrong shot.
@@ -615,7 +630,7 @@ finds; `-profile:<folder>` gives a session a record of its own, which it saves.
 8. A planet index gives the same cavern for a given `ZP_GEN_VERSION`, and its card shows that cavern.
 9. No assets; natural geometry never takes a gradient or a highlight.
 10. Every light in the world belongs to something in the fiction.
-11. Damage reaches the ship only through `shield_hit`, and the ship dies only when the field is flat.
+11. Damage reaches the hull only through `hull_hit`, nothing gives hull back, and the ship is lost only at none.
 12. A tank goes off only through its fuse.
 13. A step never depends on drawing or sound, and a picture changes nothing a step reads.
 14. An attempt is counted once: a lost ship when it is left, a flight left in the air never.
@@ -630,12 +645,12 @@ finds; `-profile:<folder>` gives a session a record of its own, which it saves.
 | Writer hand-off | [app.c](../src/app.c), [game.c](../src/game.c), [writer.c](../src/writer.c), [writer.h](../src/writer.h) | `take_record`, `heard_posted`, `zp_game_record_saved`, `zp_writer_start`, `zp_writer_record`, `zp_writer_shot`, `zp_writer_stop`, `zp_png_publish` |
 | The agent and the start | [app.c](../src/app.c) | `kTools`, `kTopics`, `kAgent`, `app_start`, `app_stop`, `main` |
 | The game | [game.c](../src/game.c), [game.h](../src/game.h) | `zp_game`, `zp_game_init`, `build_thumbnails`, `start_planet`, `zp_game_step`, `simulate`, `zp_game_restart_planet`, `finish_run`, `end_mission`, `leave_for_grid`, `reset_effects`, `zp_mission_counts_on_leave`, `zp_game_record_saved` |
-| Flight and damage | [game.c](../src/game.c) | `update_ship`, `shield_hit`, `kHardHit`, `kLockout`, `kBulletShieldCost`, `update_rope`, `latch_orb`, `release_orb`, `kTetherLen`, `kFixedDt` |
+| Flight and damage | [game.c](../src/game.c) | `update_ship`, `repel`, `push_off`, `push_at`, `field_absorb`, `field_sweeps`, `hull_hit`, `hit_enemy_bullet`, `kHardHit`, `kLockout`, `kBulletShieldCost`, `update_rope`, `latch_orb`, `release_orb`, `kTetherLen`, `kFixedDt` |
 | Hazards and the score | [game.c](../src/game.c) | `blast`, `hurt_prop`, `update_props`, `rubric`, `live_score`, `zp_game_describe`, `zp_game_describe_telemetry` |
 | The picture | [game_draw.c](../src/game_draw.c) | `zp_game_draw`, `gather_lights`, `render_world`, `render_darkness`, `render_effects`, `render_hud`, `render_title`, `render_grid`, `render_results`, `kEdgeWidth`, `ui_scale` |
 | The generator | [field.c](../src/field.c), [field.h](../src/field.h) | `zp_level_spec_for`, `kRowArch`, `make_name`, `make_spine`, `make_rooms`, `add_disc`, `make_blueprint`, `place_props`, `add_shelf`, `reachable`, `zp_field_flyable`, `compute_radius`, `zp_field_snap_to_wall`, `zp_field_generate`, `zp_field_generate_coarse`, `zp_field_raster_thumb`, `zp_field_segment_clear`, `piece_is_rock`, `zp_list_push`, `ZP_GEN_VERSION` |
 | The terrain | [terrain.c](../src/terrain.c) | `zp_terrain_build`, `grid_id`, `cell_pieces`, `trace_strips`, `kBoreLevel`, `bore_colour`, `lamps_at`, `kBorePools`, `kSkirt`, `zp_draw_sky`, `zp_draw_terrain`, `zp_draw_boundary` |
-| The solver | [physics.c](../src/physics.c), [physics.h](../src/physics.h) | `zp_world_reset`, `zp_world_add_body`, `zp_world_add_pin`, `zp_world_apply_blast`, `zp_world_step`, `zp_world_valid`, `zp_field_segment_clear` |
+| The solver | [physics.c](../src/physics.c), [physics.h](../src/physics.h) | `zp_world_reset`, `zp_world_add_body`, `zp_world_add_pin`, `zp_world_apply_blast`, `zp_body_gap`, `zp_world_step`, `zp_world_valid`, `zp_field_segment_clear` |
 | The figures | [figures.c](../src/figures.c), [figures.h](../src/figures.h) | `zp_light_dir`, `kOutlinePx`, `draw_metal`, `draw_rock_part`, `zp_build_boulder`, `zp_draw_figure`, `zp_draw_ship`, `zp_draw_orb` |
 | The renderer and the font | [renderer.c](../src/renderer.c), [renderer.h](../src/renderer.h), [font.c](../src/font.c) | `zp_ocs`, `zp_hot`, `zp_renderer_begin`, `zp_renderer_set_camera`, `zp_renderer_to_screen`, `zp_renderer_to_screen_depth`, `zp_renderer_glow`, `zp_draw_glyph_text` |
 | The synthesiser | [synth.c](../src/synth.c), [synth.h](../src/synth.h) | `thread_main`, `render_block`, `zp_synth_init`, `zp_synth_play`, `zp_synth_shutdown` |

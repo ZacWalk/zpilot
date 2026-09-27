@@ -625,6 +625,26 @@ static void render_effects(zp_game* g)
 		                 zp_fill_radial(g->ship_pos, rad * 1.1f, zp_ocs(0.3f, 0.8f, 1.0f, 0.0f),
 		                                zp_ocs(0.35f, 0.85f, 1.0f, 0.30f * k)),
 		                 zp_ocs(0.55f, 0.95f, 1.0f, 0.95f * k), 2.0f, false);
+
+		/* The side being pushed flares, so the bubble says which wall is doing it. */
+		const float hard = zp_length2(g->shield_push);
+		if (hard > 0.03f)
+		{
+			const zp_vec2 toward = zp_div2(g->shield_push, hard);
+			for (int32_t i = 0; i < kSeg; ++i)
+			{
+				const zp_vec2 a = ring[i], c = ring[(i + 1) % kSeg];
+				const zp_vec2 mid = zp_sub2(zp_mul2(zp_add2(a, c), 0.5f), g->ship_pos);
+				const float facing = (zp_dot2(zp_normalize2(mid), toward) - 0.35f) / 0.65f;
+				if (facing > 0.0f)
+				{
+					zp_renderer_line(r, a, c, (0.18f + 0.42f * facing * hard) * zp_renderer_scale(r),
+					                 zp_ocs(0.75f, 1.0f, 1.0f, zp_saturatef(hard * (0.35f + facing))));
+				}
+			}
+			zp_renderer_glow(r, zp_add2(g->ship_pos, zp_mul2(toward, rad)), 1.2f + 2.2f * hard,
+			                 zp_hot(zp_v3(0.4f, 1.3f, 2.2f), 0.75f * hard));
+		}
 	}
 
 	/* Tether: a short chain of links, so the rope drapes and whips instead of behaving like a stick. */
@@ -844,6 +864,7 @@ static void render_effects(zp_game* g)
 
 static const float kFuelMaxDraw = 100.0f;
 static const float kShieldMaxDraw = 100.0f;
+static const float kHullMaxDraw = 100.0f;
 
 typedef struct zp_thumb_block
 {
@@ -958,23 +979,27 @@ static void render_hud(zp_game* g)
 	/* Anything critical pulses, because a bar that is merely short is easy to miss mid-manoeuvre. */
 	const float alarm = 0.55f + 0.45f * sinf(g->time * 9.0f);
 	const zp_vec4 fuel_col = g->fuel < 25 ? zp_scale_colour(ink_red(), alarm) : ink_green();
-	const bool locked = g->shield_lock > 0.35f;
+	const bool locked = g->shield_lock > 0.0f;
 	const zp_vec4 shield_col = locked ? zp_scale_colour(ink_red(), alarm)
 	                                  : (g->shield < 30 ? ink_warm() : zp_hex(0x55AAFF, 1.0f));
+	const zp_vec4 hull_col = g->hull < 35 ? zp_scale_colour(ink_red(), alarm) : ink_white();
 
 	const float x = 26 * s, bw = 250 * s, bh = 16 * s, gap = 30 * s;
 	float y = 26 * s;
-	hud_panel(r, zp_v2(x - 14 * s, y - 12 * s), zp_v2(84 * s + bw + 28 * s, gap * 2 + bh + 24 * s), 0.72f);
+	hud_panel(r, zp_v2(x - 14 * s, y - 12 * s), zp_v2(84 * s + bw + 28 * s, gap * 3 + bh + 24 * s), 0.72f);
 	text_left(r, "FUEL", zp_v2(x, y), 15 * s, g->fuel < 25 ? fuel_col : ink_cyan(), 1.6f * s);
 	gauge(r, zp_v2(x + 84 * s, y), bw, bh, g->fuel / kFuelMaxDraw, fuel_col);
 	y += gap;
 	text_left(r, locked ? "DOWN" : "FIELD", zp_v2(x, y), 15 * s, locked ? shield_col : ink_cyan(), 1.6f * s);
 	gauge(r, zp_v2(x + 84 * s, y), bw, bh, g->shield / kShieldMaxDraw, shield_col);
 	y += gap;
+	text_left(r, "HULL", zp_v2(x, y), 15 * s, g->hull < 35 ? hull_col : ink_cyan(), 1.6f * s);
+	gauge(r, zp_v2(x + 84 * s, y), bw, bh, g->hull / kHullMaxDraw, hull_col);
+	y += gap;
 	text_left(r, "WARP", zp_v2(x, y), 15 * s, ink_cyan(), 1.6f * s);
 	gauge(r, zp_v2(x + 84 * s, y), bw, bh, g->dilation / 100.0f, ink_violet());
 
-	/* The score is the rubric as it stands, so the player can watch fuel and field damage eat into it while they fly. */
+	/* The score is the rubric as it stands, so the player can watch fuel and hull damage eat into it while they fly. */
 	const int32_t live = zp_game_live_score(g);
 	snprintf(buf, sizeof buf, "SCORE %d%%", live);
 	const float score_w = zp_glyph_text_width(buf, 22 * s, 0.70f);
@@ -997,8 +1022,12 @@ static void render_hud(zp_game* g)
 	{
 		const char* goal = zp_game_objective(g);
 		const float gw = zp_glyph_text_width(goal, 14 * s, 0.70f);
-		centred_panel(r, w * 0.5f, 26 * s, gw, 14 * s, 12 * s, 0.6f);
-		text_centred(r, goal, zp_v2(w * 0.5f, 26 * s), 14 * s, ink_green(), 1.2f * s, false);
+		/* A window too narrow for it between the gauges and the score has it below them. */
+		const float half = gw * 0.5f + 20 * s;
+		const bool fits = w * 0.5f - half > 374 * s && w * 0.5f + half < w - cluster_w - 40 * s;
+		const float goal_y = fits ? 26 * s : 162 * s;
+		centred_panel(r, w * 0.5f, goal_y, gw, 14 * s, 12 * s, 0.6f);
+		text_centred(r, goal, zp_v2(w * 0.5f, goal_y), 14 * s, ink_green(), 1.2f * s, false);
 	}
 
 	/* Objective markers for anything off screen. */
@@ -1162,9 +1191,10 @@ static void render_hud(zp_game* g)
 		zp_draw_chrome_text_centred(r, g->spec.name, zp_v2(w * 0.5f, h * 0.30f), 44 * s, 5.0f * s, 0.78f);
 		text_centred(r, g->spec.archetype_name, zp_v2(w * 0.5f, h * 0.30f + 60 * s), 20 * s, ink_warm(), 1.6f * s,
 		             false);
-		text_centred(r, "ONE SHIP - THE FIELD IS YOUR ONLY MARGIN", zp_v2(w * 0.5f, h * 0.30f + 150 * s), 15 * s,
+		text_centred(r, "ONE SHIP - THE FIELD PUSHES, THE HULL GETS HURT", zp_v2(w * 0.5f, h * 0.30f + 150 * s), 15 * s,
 		             ink_green(), 1.3f * s, false);
-		text_centred(r, "ENTER TO LAUNCH", zp_v2(w * 0.5f, h * 0.30f + 174 * s), 16 * s, ink_cyan(), 1.4f * s, false);
+		text_centred(r, g->paused ? "PAUSED - P TO RESUME" : "ENTER TO LAUNCH", zp_v2(w * 0.5f, h * 0.30f + 174 * s),
+		             16 * s, ink_cyan(), 1.4f * s, false);
 	}
 
 	/* One hazard is introduced per level; this is where it gets named. */
@@ -1177,7 +1207,8 @@ static void render_hud(zp_game* g)
 		             false);
 	}
 
-	if (g->paused && !g->show_help)
+	/* A briefing says so in its own card, which this one would cover. */
+	if (g->paused && !g->show_help && g->mode != ZP_MODE_BRIEFING)
 	{
 		centred_panel(r, w * 0.5f, h * 0.4f, zp_glyph_text_width("P TO RESUME   ESC FOR THE STAR MAP", 14 * s, 0.70f),
 		              102 * s, 30 * s, 0.8f);
@@ -1201,14 +1232,13 @@ static void render_hud(zp_game* g)
 			"DOWN .......... RETRO THRUST",
 			"SPACE ......... CANNON",
 			"SHIFT ......... TETHER / RELEASE THE ORB",
-			"CTRL .......... OVERCHARGE THE FIELD",
 			"TAB ........... WARP - SLOWS EVERYTHING",
 			"",
-			"ONE SHIP PER PLANET. THE FIELD COMES BACK BY",
-			"ITSELF, PAID FOR OUT OF YOUR FUEL. IT PUSHES YOU",
-			"OFF WALLS AND BOUNCES SHOTS BACK THE WAY THEY",
-			"CAME. A WALL TAKES A BITE AND KNOCKS IT OFFLINE.",
-			"YOU ONLY DIE WITH THE FIELD ALREADY FLAT.",
+			"THE FIELD PUSHES YOU OFF ANYTHING SOLID AND",
+			"BOUNCES SHOTS BACK. HARD PUSHES DRAIN IT, AND IT",
+			"COMES BACK BY ITSELF FOR FUEL. TOO FAST OR TOO",
+			"DRAINED, YOU HIT, AND THE HULL PAYS. THE HULL",
+			"NEVER COMES BACK. ONE SHIP PER PLANET.",
 			"",
 			"SHOOT A DRUM TO CLEAR A NEST, BLOW A HOLE, OR",
 			"LAUNCH YOURSELF. THEY SET EACH OTHER OFF.",
@@ -1216,7 +1246,7 @@ static void render_hud(zp_game* g)
 			"FINISH A PLANET BY CARRYING IT OUT THE TOP.",
 			"",
 			"THREE RELICS ARE HIDDEN OFF THE FAST LINE.",
-			"THE SCORE IS FUEL LEFT, FIELD SPARED AND RELICS.",
+			"THE SCORE IS FUEL LEFT, HULL LEFT AND RELICS.",
 			"",
 			"F1 HELP   F3 MUTE   F11 FULLSCREEN",
 			"P PAUSE   R RETRY   ESC STAR MAP",
@@ -1275,8 +1305,7 @@ static void render_title(zp_game* g)
 	             zp_mix(zp_hex(0x337755, 1.0f), zp_hex(0x88FFCC, 1.0f), a), 1.8f * s, true);
 
 	static const char* const kKeys[] = {"ROTATE  LEFT / RIGHT      THRUST  UP      RETRO  DOWN",
-	                                    "FIRE  SPACE      TETHER  SHIFT      OVERCHARGE  CTRL",
-	                                    "WARP  TAB      F1 MANUAL      R RETRY"};
+	                                    "FIRE  SPACE      TETHER  SHIFT      WARP  TAB", "F1 MANUAL      R RETRY"};
 	float y = h * 0.74f;
 	float wide = 0;
 	for (int32_t i = 0; i < 3; ++i)
@@ -1396,11 +1425,14 @@ static void render_grid(zp_game* g)
 		}
 
 		/* A locked planet keeps its name: the number is all the card gives away. */
+		bool named = false;
 		if (open)
 		{
+			/* A card too narrow for the name shows the number; the detail strip has the name. */
 			snprintf(buf, sizeof buf, "%02d %s", i + 1, g->specs[i].name);
+			named = zp_glyph_text_width(buf, 12 * s, 0.70f) <= card_w - 8 * s;
 		}
-		else
+		if (!named)
 		{
 			snprintf(buf, sizeof buf, "%02d", i + 1);
 		}
@@ -1496,7 +1528,7 @@ static void render_results(zp_game* g)
 		int32_t got, max;
 	} lines[4] = {{"OBJECTIVES", g->run.objective_score, 50},
 	              {"FUEL LEFT", g->run.fuel_score, 20},
-	              {"FIELD INTEGRITY", g->run.integrity_score, 20},
+	              {"HULL INTEGRITY", g->run.integrity_score, 20},
 	              {"RELICS", g->run.relic_score, 10}};
 	int32_t worst = 0;
 	for (int32_t i = 1; i < 4; ++i)
@@ -1518,8 +1550,8 @@ static void render_results(zp_game* g)
 		ly += 26 * s;
 	}
 
-	snprintf(buf, sizeof buf, "FUEL %.0f%%   FIELD SPENT %.0f   RELICS %d/3", (double)g->run.fuel_left,
-	         (double)g->run.shield_spent, (int)g->run.relics);
+	snprintf(buf, sizeof buf, "FUEL %.0f%%   HULL %.0f%%   RELICS %d/3", (double)g->run.fuel_left,
+	         (double)ceilf(g->run.hull_left), (int)g->run.relics);
 	text_centred(r, buf, zp_v2(w * 0.5f, ly + 8 * s), 13 * s, ink_green(), 1.1f * s, false);
 
 	if (g->run.save_failed)

@@ -62,7 +62,7 @@ typedef struct zp_synth
 	/* Shared with the game's thread: every field below until the thread's own state is written under `lock`. */
 	sys_mutex lock;
 	bool muted;
-	float thrust, tractor, tension;
+	float thrust, tractor, tension, field;
 	int32_t intensity;
 	uint32_t music_seed;
 	zp_pending queue[ZP_SYNTH_QUEUE];
@@ -83,6 +83,7 @@ typedef struct zp_synth
 
 	float thrust_phase, thrust_lp, thrust_level, rumble_phase;
 	float tractor_phase, tractor_level, tractor_vib;
+	float field_phase, field_level;
 	uint32_t noise_state;
 
 	float delay_l[ZP_SYNTH_DELAY], delay_r[ZP_SYNTH_DELAY];
@@ -110,6 +111,7 @@ bool zp_synth_audio_failed(zp_synth* s);
 void zp_synth_play(zp_synth* s, zp_sfx id, float pitch, float gain, float delay);
 void zp_synth_set_thrust(zp_synth* s, float amount);
 void zp_synth_set_tractor(zp_synth* s, float amount, float tension);
+void zp_synth_set_field(zp_synth* s, float amount);
 /* intensity: 0 menu, 1 calm, 2 alert, 3 meltdown. */
 void zp_synth_set_music(zp_synth* s, int32_t intensity, uint32_t seed);
 void zp_synth_set_muted(zp_synth* s, bool muted);

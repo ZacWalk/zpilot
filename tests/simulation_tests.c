@@ -594,6 +594,11 @@ static void tethered_orb_counts_as_one_completed_run(dd_test* t)
 		step();
 		step();
 		DD_EXPECT(t, !game.pod_attached);
+		/* Let go of with no factory left to break, the orb is what there is to do: leaving without it is abandoning it. */
+		const bool factory_broken = game.reactor_dead;
+		game.reactor_dead = true;
+		DD_EXPECT(t, strcmp(zp_game_objective(&game), "TRACTOR THE ORB") == 0);
+		game.reactor_dead = factory_broken;
 		zp_keys_up(&keys, zp_input_code(ZP_KEY_TRACTOR));
 		step();
 		zp_keys_down(&keys, zp_input_code(ZP_KEY_TRACTOR));
@@ -1149,6 +1154,345 @@ static void thin_wall_stops_a_blast(dd_test* t)
 	dd_arena_free(&arena);
 }
 
+/* A box asleep on another falls when the one under it is removed. */
+static void removed_support_wakes_what_it_held(dd_test* t)
+{
+	dd_arena arena;
+	dd_arena_init_growable(&arena, t->alloc, (size_t)1 << 20);
+	zp_world world;
+	zp_world_reset(&world, &arena, NULL, zp_v2(0, -10));
+	zp_body floor = zp_body_make();
+	floor.shape = zp_make_box(10, 1);
+	floor.flags = ZP_BF_STATIC;
+	zp_body box = zp_body_make();
+	box.shape = zp_make_box(1, 1);
+	box.pos = zp_v2(0, 2);
+	(void)zp_world_add_body(&world, floor, 1.0f);
+	const int32_t lower = zp_world_add_body(&world, box, 1.0f);
+	box.pos = zp_v2(0, 4);
+	const int32_t upper = zp_world_add_body(&world, box, 1.0f);
+	for (int32_t i = 0; i < 600; ++i)
+	{
+		zp_world_step(&world, 1.0f / 120.0f);
+	}
+	if (DD_EXPECT(t, zp_world_body(&world, lower)->asleep && zp_world_body(&world, upper)->asleep))
+	{
+		zp_world_remove_body(&world, lower);
+		for (int32_t i = 0; i < 240; ++i)
+		{
+			zp_world_step(&world, 1.0f / 120.0f);
+		}
+		const float y = zp_world_body(&world, upper)->pos.y;
+		DD_EXPECT(t, y > 1.5f && y < 2.5f);
+	}
+	dd_arena_free(&arena);
+}
+
+/* A long shelf is hit where it is, not anywhere in the circle round it. */
+static void shot_meets_a_shelf_where_it_is_drawn(dd_test* t)
+{
+	zp_body shelf = zp_body_make();
+	shelf.shape = zp_make_box(6.0f, 0.75f);
+	shelf.pos = zp_v2(20, 10);
+	DD_EXPECT(t, zp_body_touches_circle(&shelf, zp_v2(20, 10), 0.4f));
+	DD_EXPECT(t, zp_body_touches_circle(&shelf, zp_v2(26.2f, 10), 0.4f));
+	DD_EXPECT(t, zp_body_touches_circle(&shelf, zp_v2(24, 11), 0.4f));
+	DD_EXPECT(t, !zp_body_touches_circle(&shelf, zp_v2(20, 13), 0.4f));
+	DD_EXPECT(t, !zp_body_touches_circle(&shelf, zp_v2(27, 10), 0.4f));
+	shelf.ang = ZP_PI * 0.5f;
+	DD_EXPECT(t, zp_body_touches_circle(&shelf, zp_v2(20, 16.2f), 0.4f));
+	DD_EXPECT(t, !zp_body_touches_circle(&shelf, zp_v2(23, 10), 0.4f));
+}
+
+static void enemy_shot_at_the_ship(void)
+{
+	zp_bullet shot;
+	memset(&shot, 0, sizeof shot);
+	shot.p = zp_add2(game.ship_pos, zp_v2(0, 2.5f));
+	shot.v = zp_v2(0, -10);
+	shot.life = 1.0f;
+	game.bullets[0] = shot;
+	game.bullet_count = 1;
+}
+
+/* A shot on the field pauses its recharge for 0.3 s and leaves it up: the next shot is deflected too. */
+static void light_hit_pauses_the_recharge_only(dd_test* t)
+{
+	if (!sim_open(t, "light-hit"))
+	{
+		return;
+	}
+	if (fly(t))
+	{
+		game.invuln = 0;
+		game.shield = 50;
+		for (int32_t i = 0; i < 2; ++i)
+		{
+			const float before = game.shield;
+			enemy_shot_at_the_ship();
+			step();
+			DD_EXPECT(t, game.bullet_count == 1 && game.bullets[0].player);
+			DD_EXPECT(t, game.shield < before - 3.0f && game.shield_lock <= 0.0f && game.shield_pause > 0.0f);
+		}
+		game.bullet_count = 0;
+		const float hit = game.shield;
+		for (int32_t i = 0; i < 12; ++i)
+		{
+			step();
+		}
+		DD_EXPECT(t, game.shield <= hit);
+		for (int32_t i = 0; i < 30; ++i)
+		{
+			step();
+		}
+		DD_EXPECT(t, game.shield > hit);
+	}
+	sim_close();
+}
+
+/* The first planet in flight, emptied of enemies and of rock but for a flat floor, with the ship height above it falling at speed
+   and the field at shield. */
+static float dive_floor(void)
+{
+	return game.field.min.y + 12.0f;
+}
+
+static void set_dive(float height, float speed, float shield)
+{
+	game.turrets.len = 0;
+	game.mines.len = 0;
+	game.drones.len = 0;
+	game.invuln = 0;
+	game.shield = shield;
+	for (int32_t y = 0; y < game.field.ny; ++y)
+	{
+		const float v = dive_floor() - (game.field.min.y + (float)y * game.field.cell);
+		for (int32_t x = 0; x < game.field.nx; ++x)
+		{
+			game.field.v[(size_t)y * (size_t)game.field.nx + (size_t)x] = v;
+		}
+	}
+	zp_body* b = zp_world_body(&game.world, game.ship_body);
+	b->pos.y = dive_floor() + height;
+	b->vel = zp_v2(0, -speed);
+	game.ship_pos = b->pos;
+}
+
+/* Flies on, and returns the fastest the ship rose. */
+static float fly_on(int32_t steps)
+{
+	float up = 0;
+	for (int32_t i = 0; i < steps && game.mode == ZP_MODE_PLAYING; ++i)
+	{
+		step();
+		up = fmaxf(up, zp_world_body(&game.world, game.ship_body)->vel.y);
+	}
+	return up;
+}
+
+/* The field stops a dive and holds the ship clear of the rock, for a price in field alone. The hull pays when the dive is too fast for
+   it, and for the same dive with the field drained or offline. */
+static void hull_pays_only_when_the_field_cannot_push(dd_test* t)
+{
+	static const struct
+	{
+		float speed, shield;
+		bool offline, hurt;
+	} kDives[] = {
+		{3.0f, 100.0f, false, false}, {18.0f, 100.0f, false, false}, {18.0f, 60.0f, false, false},
+		{30.0f, 100.0f, false, true}, {18.0f, 2.0f, false, true},    {18.0f, 100.0f, true, true},
+	};
+	if (!sim_open(t, "dives"))
+	{
+		return;
+	}
+	for (size_t i = 0; i < sizeof kDives / sizeof kDives[0]; ++i)
+	{
+		start_flight();
+		set_dive(9.0f, kDives[i].speed, kDives[i].shield);
+		game.shield_lock = kDives[i].offline ? 5.0f : 0.0f;
+		(void)fly_on(60);
+		if (!DD_EXPECT(t, (game.hull < 100.0f) == kDives[i].hurt))
+		{
+			printf("dive %d: hull %.1f\n", (int)i, (double)game.hull);
+		}
+		if (!kDives[i].hurt)
+		{
+			DD_EXPECT(t, game.ship_pos.y > dive_floor() + 2.0f);
+		}
+	}
+	sim_close();
+}
+
+/* Resting on the field costs nothing, so a parked ship keeps its fuel. */
+static void resting_on_the_field_is_free(dd_test* t)
+{
+	if (!sim_open(t, "resting"))
+	{
+		return;
+	}
+	start_flight();
+	set_dive(5.0f, 0.0f, 100.0f);
+	(void)fly_on(600);
+	const float fuel = game.fuel;
+	(void)fly_on(120);
+	DD_EXPECT(t, game.shield == 100.0f && game.fuel == fuel && game.hull == 100.0f);
+	DD_EXPECT(t, game.ship_pos.y > dive_floor() + 2.0f);
+	sim_close();
+}
+
+/* The field pushes off a drum on its legs as it does off rock, and the drum stays on them. */
+static void field_pushes_off_a_prop(dd_test* t)
+{
+	if (!sim_open(t, "prop-push"))
+	{
+		return;
+	}
+	start_flight();
+	set_dive(60.0f, 0.0f, 100.0f);
+	const zp_prop* held = NULL;
+	for (size_t i = 0; i < game.props.len && !held; ++i)
+	{
+		const zp_prop* p = &((const zp_prop*)game.props.p)[i];
+		held = p->alive && p->joint_a >= 0 ? p : NULL;
+	}
+	if (DD_EXPECT(t, held != NULL))
+	{
+		const zp_body* prop = zp_world_body(&game.world, held->body);
+		zp_body* ship = zp_world_body(&game.world, game.ship_body);
+		ship->pos = zp_add2(prop->pos, zp_v2(0, prop->shape.bound + 9.0f));
+		ship->vel = zp_v2(0, -15.0f);
+		game.ship_pos = ship->pos;
+		const float up = fly_on(60);
+		DD_EXPECT(t, up > 5.0f && game.hull == 100.0f && game.shield < 100.0f);
+		DD_EXPECT(t, held->alive && zp_world_joint(&game.world, held->joint_a)->alive);
+	}
+	sim_close();
+}
+
+/* A shot or a ram meets the field first: the hull pays only for what it could not take, and the ship is lost only with the last
+   of the hull. */
+static void hull_takes_what_gets_past_the_field(dd_test* t)
+{
+	if (!sim_open(t, "overflow"))
+	{
+		return;
+	}
+	start_flight();
+	set_dive(60.0f, 0.0f, 50.0f);
+	enemy_shot_at_the_ship();
+	step();
+	DD_EXPECT(t, game.shield < 47.0f && game.hull == 100.0f);
+
+	game.shield = 0;
+	enemy_shot_at_the_ship();
+	(void)fly_on(20);
+	const float pierced = game.hull;
+	DD_EXPECT(t, game.bullet_count == 0 && pierced < 100.0f && game.mode == ZP_MODE_PLAYING);
+
+	zp_drone drone;
+	memset(&drone, 0, sizeof drone);
+	drone.alive = true;
+	drone.hp = 1.0f;
+	drone.p = game.ship_pos;
+	if (DD_EXPECT(t, zp_list_append(&game.drones, &game.level, &drone, sizeof drone)))
+	{
+		game.spec.drone_strength = 0;
+		game.shield = 5.0f;
+		game.shield_flash = 0;
+		game.shield_pause = 1.0f;
+		step();
+		DD_EXPECT_NEAR(t, pierced - 3.0f, game.hull, 0.01);
+	}
+
+	game.hull = 1.0f;
+	game.shield = 0;
+	enemy_shot_at_the_ship();
+	(void)fly_on(20);
+	DD_EXPECT(t, game.hull == 0.0f && game.mode == ZP_MODE_DYING && game.run.lost);
+	sim_close();
+}
+
+/* The orb is solid too: swung or drawn at the ship it is pushed off, not taken on the hull. */
+static void field_pushes_off_the_orb(dd_test* t)
+{
+	if (!sim_open(t, "orb-push"))
+	{
+		return;
+	}
+	start_flight();
+	set_dive(60.0f, 0.0f, 100.0f);
+	zp_body* orb = zp_world_body(&game.world, game.pod_body);
+	orb->pos = zp_add2(game.ship_pos, zp_v2(0, 9.0f));
+	orb->vel = zp_v2(0, -16.0f);
+	game.pod_pos = orb->pos;
+	zp_world_wake(&game.world, game.pod_body);
+	float nearest = 9.0f;
+	for (int32_t i = 0; i < 60; ++i)
+	{
+		step();
+		nearest = fminf(nearest, zp_length2(zp_sub2(game.pod_pos, game.ship_pos)));
+	}
+	DD_EXPECT(t, nearest > 2.7f && nearest < 8.0f);
+	DD_EXPECT(t, game.hull == 100.0f);
+	sim_close();
+}
+
+/* The field swats a drone beside the ship while it flares, and not while it is offline. */
+static void offline_field_sweeps_nothing(dd_test* t)
+{
+	if (!sim_open(t, "offline-sweep"))
+	{
+		return;
+	}
+	start_flight();
+	for (int32_t offline = 0; offline < 2; ++offline)
+	{
+		set_dive(60.0f, 0.0f, 100.0f);
+		zp_drone drone;
+		memset(&drone, 0, sizeof drone);
+		drone.alive = true;
+		drone.hp = 1.0f;
+		drone.p = zp_add2(game.ship_pos, zp_v2(3.6f, 0));
+		if (!DD_EXPECT(t, zp_list_append(&game.drones, &game.level, &drone, sizeof drone)))
+		{
+			break;
+		}
+		game.shield_lock = offline ? 5.0f : 0.0f;
+		game.shield_flash = 1.0f;
+		step();
+		const float hp = ((const zp_drone*)game.drones.p)[0].hp;
+		DD_EXPECT(t, offline ? hp == 1.0f : hp < 1.0f);
+	}
+	sim_close();
+}
+
+/* A flare throws a mine clear and leaves its fuse as it was: no key asks for it, so it must not set the mine off sooner. */
+static void flare_throws_a_mine_clear(dd_test* t)
+{
+	if (!sim_open(t, "flare-mine"))
+	{
+		return;
+	}
+	start_flight();
+	set_dive(60.0f, 0.0f, 100.0f);
+	zp_mine mine;
+	memset(&mine, 0, sizeof mine);
+	mine.alive = true;
+	mine.p = zp_add2(game.ship_pos, zp_v2(3.6f, 0));
+	mine.fuse = 1.0f;
+	if (DD_EXPECT(t, zp_list_append(&game.mines, &game.level, &mine, sizeof mine)))
+	{
+		const size_t index = game.mines.len - 1;
+		game.shield_flash = 1.0f;
+		step();
+		const zp_mine* m = &((const zp_mine*)game.mines.p)[index];
+		DD_EXPECT(t, m->alive && m->v.x > 0.5f);
+		DD_EXPECT(t, m->fuse > 0.9f);
+	}
+	sim_close();
+}
+
 static const dd_test_case kSimulationCases[] = {
 	{"starts_on_title_in_silence", starts_on_title_in_silence},
 	{"mute_key_toggles_mute", mute_key_toggles_mute},
@@ -1180,6 +1524,16 @@ static const dd_test_case kSimulationCases[] = {
 	{"sixty_frames_are_two_fixed_steps_each", sixty_frames_are_two_fixed_steps_each},
 	{"thin_wall_blocks_a_segment", thin_wall_blocks_a_segment},
 	{"thin_wall_stops_a_blast", thin_wall_stops_a_blast},
+	{"removed_support_wakes_what_it_held", removed_support_wakes_what_it_held},
+	{"shot_meets_a_shelf_where_it_is_drawn", shot_meets_a_shelf_where_it_is_drawn},
+	{"light_hit_pauses_the_recharge_only", light_hit_pauses_the_recharge_only},
+	{"hull_pays_only_when_the_field_cannot_push", hull_pays_only_when_the_field_cannot_push},
+	{"resting_on_the_field_is_free", resting_on_the_field_is_free},
+	{"field_pushes_off_a_prop", field_pushes_off_a_prop},
+	{"hull_takes_what_gets_past_the_field", hull_takes_what_gets_past_the_field},
+	{"field_pushes_off_the_orb", field_pushes_off_the_orb},
+	{"offline_field_sweeps_nothing", offline_field_sweeps_nothing},
+	{"flare_throws_a_mine_clear", flare_throws_a_mine_clear},
 };
 
 const dd_test_suite zp_simulation_suite = {"simulation", kSimulationCases,

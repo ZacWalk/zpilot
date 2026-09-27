@@ -411,10 +411,13 @@ static void closing_queue_releases_waiting_screenshot(dd_test* t)
 		{
 			zp_picture* waiting = small_picture(t, "discarded.png");
 			DD_EXPECT(t, waiting != NULL && zp_writer_shot(&writer, waiting, kGeneration));
+			const zp_attempt attempt = attempt_of(1, 30);
+			DD_EXPECT(t, zp_writer_record(&writer, &attempt, kGeneration));
 			sys_queue_close(&writer.queue);
 		}
 		sys_event_set(&recorder.release);
 		zp_writer_stop(&writer);
+		DD_EXPECT_EQ_U64(t, 0, writer.pending);
 		DD_EXPECT_EQ_U64(t, recorder.count, 1);
 		DD_EXPECT_EQ_U64(t, writer.pictures, 0);
 		(void)heard_is(t, 0, ZP_POST_SHOT, 0, true);

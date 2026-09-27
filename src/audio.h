@@ -37,6 +37,7 @@ typedef struct zp_audio_state
 	float thrust;
 	float tractor;
 	float tractor_tension;
+	float field;             /* how hard the field is pushing: the hum */
 	int32_t music_intensity; /* 0 menu, 1 calm, 2 alert, 3 meltdown */
 	uint32_t music_seed;
 	bool muted;

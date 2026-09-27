@@ -138,12 +138,12 @@ static zp_app app;
 static const zp_beat kScript[] = {
 	{80, ZP_KEY_START, true},   {82, ZP_KEY_START, false},   {150, ZP_KEY_START, true},   {152, ZP_KEY_START, false},
 	{225, ZP_KEY_START, true},  {227, ZP_KEY_START, false},  {700, ZP_KEY_TRACTOR, true}, {770, ZP_KEY_TRACTOR, false},
-	{800, ZP_KEY_SHIELD, true}, {840, ZP_KEY_SHIELD, false}, {860, ZP_KEY_HELP, true},    {862, ZP_KEY_HELP, false},
-	{900, ZP_KEY_HELP, true},   {902, ZP_KEY_HELP, false},   {920, ZP_KEY_QUIT, true},    {922, ZP_KEY_QUIT, false},
-	{930, ZP_KEY_QUIT, true},   {932, ZP_KEY_QUIT, false},   {1040, ZP_KEY_START, true},  {1042, ZP_KEY_START, false},
-	{1100, ZP_KEY_START, true}, {1102, ZP_KEY_START, false}, {1310, ZP_KEY_QUIT, true},   {1312, ZP_KEY_QUIT, false},
-	{1320, ZP_KEY_QUIT, true},  {1322, ZP_KEY_QUIT, false},  {1360, ZP_KEY_START, true},  {1362, ZP_KEY_START, false},
-	{1420, ZP_KEY_START, true}, {1422, ZP_KEY_START, false}, {1665, ZP_KEY_START, true},  {1667, ZP_KEY_START, false},
+	{860, ZP_KEY_HELP, true},   {862, ZP_KEY_HELP, false},   {900, ZP_KEY_HELP, true},    {902, ZP_KEY_HELP, false},
+	{920, ZP_KEY_QUIT, true},   {922, ZP_KEY_QUIT, false},   {930, ZP_KEY_QUIT, true},    {932, ZP_KEY_QUIT, false},
+	{1040, ZP_KEY_START, true}, {1042, ZP_KEY_START, false}, {1100, ZP_KEY_START, true},  {1102, ZP_KEY_START, false},
+	{1310, ZP_KEY_QUIT, true},  {1312, ZP_KEY_QUIT, false},  {1320, ZP_KEY_QUIT, true},   {1322, ZP_KEY_QUIT, false},
+	{1360, ZP_KEY_START, true}, {1362, ZP_KEY_START, false}, {1420, ZP_KEY_START, true},  {1422, ZP_KEY_START, false},
+	{1665, ZP_KEY_START, true}, {1667, ZP_KEY_START, false},
 };
 
 static const zp_tap kTaps[] = {{1000, ZP_KEY_RIGHT}, {1012, ZP_KEY_RIGHT}, {1024, ZP_KEY_RIGHT}};
@@ -157,7 +157,7 @@ static const zp_shot kShots[] = {
 	{560, "shots/06_props.png", ZP_MODE_PLAYING, -1},
 	{680, "shots/07_deep.png", ZP_MODE_PLAYING, -1},
 	{760, "shots/08_tractor.png", ZP_MODE_PLAYING, -1},
-	{830, "shots/09_field.png", ZP_MODE_PLAYING, -1},
+	{830, "shots/09_flight.png", ZP_MODE_PLAYING, -1},
 	{880, "shots/10_help.png", ZP_MODE_PLAYING, -1},
 	{990, "shots/11_starmap2.png", ZP_MODE_GRID, -1},
 	{1090, "shots/12_briefing2.png", ZP_MODE_BRIEFING, ZP_DEEP_PLANET},
@@ -167,8 +167,8 @@ static const zp_shot kShots[] = {
 };
 
 static const zp_flight_flag kFlightFlags[] = {
-	{"left", ZP_KEY_LEFT}, {"right", ZP_KEY_RIGHT},     {"thrust", ZP_KEY_UP},     {"retro", ZP_KEY_DOWN},
-	{"fire", ZP_KEY_FIRE}, {"tractor", ZP_KEY_TRACTOR}, {"shield", ZP_KEY_SHIELD}, {"slow_mo", ZP_KEY_SLOW},
+	{"left", ZP_KEY_LEFT}, {"right", ZP_KEY_RIGHT},     {"thrust", ZP_KEY_UP},    {"retro", ZP_KEY_DOWN},
+	{"fire", ZP_KEY_FIRE}, {"tractor", ZP_KEY_TRACTOR}, {"slow_mo", ZP_KEY_SLOW},
 };
 
 /* ---- Reporting -------------------------------------------------------------------------------------------------------- */
@@ -527,6 +527,7 @@ static void flush_audio(void)
 	zp_synth_set_muted(&app.synth, state->muted);
 	zp_synth_set_thrust(&app.synth, state->thrust);
 	zp_synth_set_tractor(&app.synth, state->tractor, state->tractor_tension);
+	zp_synth_set_field(&app.synth, state->field);
 	zp_synth_set_music(&app.synth, state->music_intensity, state->music_seed);
 	zp_audio_event events[ZP_MAX_AUDIO_EVENTS];
 	const size_t count = zp_game_take_audio_events(&app.game, events, ZP_MAX_AUDIO_EVENTS);
@@ -727,9 +728,10 @@ static void app_step(void* context)
 	pf_window_info info;
 	if (window_info(&info) && info.minimised)
 	{
-		/* Steps stand still while minimised, so the engine and the beam must not go on droning at their last level. */
+		/* Steps stand still while minimised, so the engine, the beam and the field must not go on droning at their last level. */
 		zp_synth_set_thrust(&app.synth, 0.0f);
 		zp_synth_set_tractor(&app.synth, 0.0f, 0.0f);
+		zp_synth_set_field(&app.synth, 0.0f);
 		zp_keys_next_step(&app.keys);
 		return;
 	}
@@ -965,13 +967,13 @@ static const ui_agent_topic kTopics[] = {
             "- planet_start launches an unlocked planet (1..35) into Playing or Briefing (pause_after=true by "
             "default), or returns to the star map (screen='grid').\n"
             "- fly_step advances N fixed 60 Hz frames (1..300, default 10) holding any combination of left, right, "
-            "thrust, retro, fire, tractor, shield and slow_mo, then pauses cleanly and returns full telemetry.\n"
+            "thrust, retro, fire, tractor and slow_mo, then pauses cleanly and returns full telemetry.\n"
             "- fly_state reads ship position/velocity/angle/wall_clearance, orb position/attached/delivered, "
             "factory position/hits, escape_y, live counts and nearby hazards/fuel/relics.\n"
             "- game_control sets pause, mute, manual, or restarts the current planet.")},
 	{DD_STR("controls"),
      DD_STR("Flight inputs for fly_step (or keys): left/right rotate (A/D), thrust drives forward (W), "
-            "retro brakes (S), fire shoots (Space), tractor grapples the orb (E), shield overcharges (Q), "
+            "retro brakes (S), fire shoots (Space), tractor grapples the orb (E), "
             "slow_mo dilates time (F). Sessions stay muted unless unmuted via game_control or F3, and save no "
             "progress unless started with -profile:<folder>.")},
 };
@@ -996,7 +998,7 @@ static const ui_agent_tool kTools[] = {
      DD_STR(""), UI_AGENT_TIER_WRITE, UI_AGENT_TOOL_NEEDS_WINDOW, tool_planet_start, NULL},
 	{DD_STR("fly_state"), DD_STR("Read flight and cavern telemetry"),
      DD_STR(
-		 "Returns the current screen, planet, score, fuel, shield, objective, ship pose/velocity/wall clearance, orb and "
+		 "Returns the current screen, planet, score, fuel, field, hull, objective, ship pose/velocity/wall clearance, orb and "
 		 "factory coordinates, live hazard/pickup counts and nearby objects."),
      DD_STR("{\"type\":\"object\",\"additionalProperties\":false}"), DD_STR(""), UI_AGENT_TIER_READ,
      UI_AGENT_TOOL_READ_ONLY | UI_AGENT_TOOL_NEEDS_WINDOW, tool_fly_state, NULL},
@@ -1010,8 +1012,7 @@ static const ui_agent_tool kTools[] = {
 		 "\"description\":\"Rotate counter-clockwise\"},\"right\":{\"type\":\"boolean\",\"description\":\"Rotate "
 		 "clockwise\"},\"thrust\":{\"type\":\"boolean\",\"description\":\"Fire main drive\"},\"retro\":{\"type\":"
 		 "\"boolean\",\"description\":\"Fire retro thruster\"},\"fire\":{\"type\":\"boolean\",\"description\":\"Fire "
-		 "cannon\"},\"tractor\":{\"type\":\"boolean\",\"description\":\"Engage tractor beam\"},\"shield\":{\"type\":"
-		 "\"boolean\",\"description\":\"Overcharge shield\"},\"slow_mo\":{\"type\":\"boolean\",\"description\":\"Engage "
+		 "cannon\"},\"tractor\":{\"type\":\"boolean\",\"description\":\"Engage tractor beam\"},\"slow_mo\":{\"type\":\"boolean\",\"description\":\"Engage "
 		 "time dilation\"},\"pause_after\":{\"type\":\"boolean\",\"description\":\"Pause after stepping so the ship "
 		 "waits for the next call (default true)\"}},\"additionalProperties\":false}"),
      DD_STR(""), UI_AGENT_TIER_WRITE, UI_AGENT_TOOL_NEEDS_WINDOW, tool_fly_step, NULL},
@@ -1048,15 +1049,7 @@ static const ui_app_def kUi = {.name = DD_STR("zpilot")};
 
 /* ---- The application ------------------------------------------------------------------------------------------------- */
 
-/* The audio and the game, given back where start fails after they are begun: the platform calls stop only after a start
-   that succeeded. */
-static void release(void)
-{
-	app.ready = false;
-	zp_synth_shutdown(&app.synth);
-	zp_game_shutdown(&app.game);
-}
-
+/* Where it fails the platform still calls app_stop, which gives back what was begun. */
 static dd_status app_start(void* context, const pf_start* start)
 {
 	(void)context;
@@ -1100,7 +1093,6 @@ static dd_status app_start(void* context, const pf_start* start)
 	if (!zp_game_init(&app.game, &app.keys, app.alloc))
 	{
 		fail("game initialisation failed: out of memory");
-		release();
 		return DD_NO_MEMORY;
 	}
 	/* A window nobody sees is not heard either - the headless capture's, or an agent's session's out of sight, which F3
@@ -1117,7 +1109,6 @@ static dd_status app_start(void* context, const pf_start* start)
 	if (status != DD_OK)
 	{
 		fail("the field's view could not be shown");
-		release();
 		return status;
 	}
 	/* The writer starts once the field it posts to is shown, and after the game's record is read. Without it the game

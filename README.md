@@ -10,13 +10,13 @@ haul it back to the surface on a swinging chain. The caves, graphics and audio a
 ## Playing
 
 Press **Enter** for the star map. There are **35 planets** across five star systems; clear any four in the current
-system to unlock the next. There is no timer: your score rewards objectives, fuel left, shield integrity and hidden
-relics.
+system to unlock the next. There is no timer: your score rewards objectives, fuel left, hull left and hidden
+relics. The shield pushes you off whatever is solid and recharges from fuel. Come in too fast, or with it drained, and
+the hull pays; nothing repairs it, and at zero the ship is lost.
 
 <kbd>W</kbd>/<kbd>S</kbd> drive and retro, <kbd>A</kbd>/<kbd>D</kbd> turn, <kbd>Space</kbd> fires, <kbd>E</kbd> or
-<kbd>Shift</kbd> is the tractor beam, <kbd>Q</kbd> or <kbd>Ctrl</kbd> overcharges the shield and <kbd>F</kbd> or
-<kbd>Tab</kbd> slows time. The arrow keys also fly the ship; the left mouse button fires and the right works the
-tractor.
+<kbd>Shift</kbd> is the tractor beam and <kbd>F</kbd> or <kbd>Tab</kbd> slows time. The shield needs no key.
+The arrow keys also fly the ship; the left mouse button fires and the right works the tractor.
 
 <kbd>R</kbd> retries at once and <kbd>P</kbd> pauses. <kbd>Esc</kbd> steps back a screen at a time: from flight to
 paused, then to the star map, the title and out. A flight you leave in the air is abandoned and counts for nothing; a lost
@@ -25,10 +25,9 @@ ship counts, however you leave it. <kbd>F1</kbd> opens the flight manual, <kbd>F
 
 ## Building
 
-zpilot builds against the C versions of libdesktop and libfiles, in checkouts beside its own at `../libdesktop` and
-`../libfiles`, which the build takes in place of its pins. The commits pinned in
-[cmake/dd-dependencies.json](cmake/dd-dependencies.json) are revisions with C++ APIs that zpilot cannot use, so a
-clone of zpilot alone, such as CI's, stops while configuring.
+zpilot uses libdesktop and libfiles. A clone on its own downloads the commits pinned in
+[cmake/dd-dependencies.json](cmake/dd-dependencies.json); checkouts beside it at `../libdesktop` and `../libfiles` are
+built instead where they exist.
 
 Requires a C17 toolchain, CMake 3.21+, Ninja and Python 3.9+; the capture test also needs PowerShell 7. On Windows,
 install Visual Studio's Desktop development with C++ workload; the Linux packages are listed in the

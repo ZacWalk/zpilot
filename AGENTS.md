@@ -24,7 +24,8 @@ Run from the repository root. On Linux and macOS use `./dd` for the wrapper comm
 | Load MSVC in the current shell | `.\dd.ps1 env` |
 
 [Build prerequisites](README.md#building): configure needs Python 3.9+, and capture needs PowerShell 7.
-Keep `DD_SIBLINGS` on: a standalone clone cannot build against the currently pinned C++ APIs.
+`DD_SIBLINGS`, on by default, builds the sibling libdesktop and libfiles; a clone without them, such
+as CI's, builds the pins.
 
 ## Layout
 
@@ -39,6 +40,8 @@ Keep `DD_SIBLINGS` on: a standalone clone cannot build against the currently pin
   checks `src` and `tests`.
 - **Bodies by index:** do not keep a `zp_body*` across an add or remove; [lists move and slots are reused](docs/design.md#data).
 - **No recursive blasts:** light the tank's fuse; [`update_props` detonates it](docs/design.md#the-world-is-simulated).
+- **Damage:** the field pushes in `repel` and the hull is hurt only through `hull_hit`; a new solid body needs both
+  ([the rule](docs/design.md#fuel-is-the-only-clock)).
 - **Generator version:** after approval, bump `ZP_GEN_VERSION` for generation or placement changes; this discards
   saved scores and is separate from `ZP_PROFILE_FILE_VERSION`, the [record layout](docs/design.md#the-record).
 - **Drawing:** keep simulation mutations and RNG draws in `zp_game_step` (including `shake_rng`), not in `zp_game_draw`.
@@ -70,6 +73,8 @@ Keep `DD_SIBLINGS` on: a standalone clone cannot build against the currently pin
 
 1. Build warning-free: `.\dd.ps1 build`.
 2. Run the focused cases, then `.\dd.ps1 test -L headless`; for Linux code builds, run `./dd test-debug` there.
+   Then the sanitizers, which CI does not run: `.\dd.ps1 asan -L headless`, and
+   `./dd asan -L headless` on Linux or in WSL.
 3. Format with `.\dd.ps1 fmt`; use the [shared format rules](../dd/docs/build.md#formatting) for hand-laid tables.
 4. For look or flow, check `zpilot_capture` (15 lit shots on the named screens); for agent tools, check
    `zpilot-agent` and `zpilot_mcp`.

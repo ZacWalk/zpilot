@@ -154,20 +154,25 @@ static void post_record_note(zp_writer* w, const zp_record_job* job, bool saved)
 	}
 }
 
-static void record_job(void* ctx, dd_view_u8 payload)
+/* The last act of a job that has run or been discarded: zp_writer_stop may end the writer from here on. */
+static void job_done(zp_writer* w)
 {
-	zp_writer* w = ctx;
-	zp_record_job job;
-	if (payload.len != sizeof job)
-	{
-		return;
-	}
-	memcpy(&job, payload.p, sizeof job);
+	(void)sys_atomic_add_u32(&w->pending, UINT32_MAX);
+}
+
+static void record_discard(void* ctx, dd_view_u8 payload)
+{
+	LD_CHECK(payload.len == sizeof(zp_record_job));
+	job_done(ctx);
+}
+
+static void save_record(zp_writer* w, const zp_record_job* job)
+{
 	zp_profile record;
 	memset(&record, 0, sizeof record);
 	bool read = false;
-	const bool saved = zp_profile_submit(&record, job.attempt.planet, job.attempt.percent, job.attempt.relics,
-	                                     job.attempt.completed, &read);
+	const bool saved = zp_profile_submit(&record, job->attempt.planet, job->attempt.percent, job->attempt.relics,
+	                                     job->attempt.completed, &read);
 	if (read)
 	{
 		zp_record_result* result = dd_alloc(w->sink.alloc, sizeof *result);
@@ -181,10 +186,10 @@ static void record_job(void* ctx, dd_view_u8 payload)
 			result->block.magic = ZP_RECORD_MAGIC;
 			result->block.version = ZP_RECORD_VERSION;
 			result->block.size = (uint32_t)sizeof *result;
-			result->attempt = job.attempt;
+			result->attempt = job->attempt;
 			result->saved = saved ? 1 : 0;
 			result->profile = record;
-			const dd_status st = w->sink.post_block(w->sink.ctx, ZP_POST_RECORD, job.generation, &result->block);
+			const dd_status st = w->sink.post_block(w->sink.ctx, ZP_POST_RECORD, job->generation, &result->block);
 			if (st == DD_OK)
 			{
 				return;
@@ -193,7 +198,16 @@ static void record_job(void* ctx, dd_view_u8 payload)
 			writer_log("the save's result was refused; its note is sent instead", st);
 		}
 	}
-	post_record_note(w, &job, saved);
+	post_record_note(w, job, saved);
+}
+
+static void record_job(void* ctx, dd_view_u8 payload)
+{
+	zp_record_job job;
+	LD_CHECK(payload.len == sizeof job);
+	memcpy(&job, payload.p, sizeof job);
+	save_record(ctx, &job);
+	job_done(ctx);
 }
 
 static void shot_release(zp_writer* w, zp_picture* picture)
@@ -208,16 +222,14 @@ static void shot_discard(void* ctx, dd_view_u8 payload)
 	LD_CHECK(payload.len == sizeof job);
 	memcpy(&job, payload.p, sizeof job);
 	shot_release(ctx, job.picture);
+	job_done(ctx);
 }
 
 static void shot_job(void* ctx, dd_view_u8 payload)
 {
 	zp_writer* w = ctx;
 	zp_shot_job job;
-	if (payload.len != sizeof job)
-	{
-		return;
-	}
+	LD_CHECK(payload.len == sizeof job);
 	memcpy(&job, payload.p, sizeof job);
 	dd_image_view image = dd_image_slice_view(zp_picture_slice(job.picture));
 	image.format = DD_PIXEL_BGRX8;
@@ -242,6 +254,7 @@ static void shot_job(void* ctx, dd_view_u8 payload)
 		                 : "the screenshot was not written, and the note saying so was refused",
 		           st);
 	}
+	job_done(w);
 }
 
 /* ---- The writer, on the loop's thread --------------------------------------------------------------------------------- */
@@ -278,6 +291,17 @@ bool zp_writer_start(zp_writer* w, const dd_allocator* alloc, const zp_writer_si
 	return true;
 }
 
+static bool post_job(zp_writer* w, sys_task_fn run, dd_view_u8 payload, sys_task_fn discard)
+{
+	(void)sys_atomic_add_u32(&w->pending, 1);
+	if (sys_queue_post_owned(&w->queue, run, w, payload, discard) == DD_OK)
+	{
+		return true;
+	}
+	(void)sys_atomic_add_u32(&w->pending, UINT32_MAX);
+	return false;
+}
+
 bool zp_writer_record(zp_writer* w, const zp_attempt* attempt, uint64_t generation)
 {
 	if (!w->started)
@@ -289,7 +313,7 @@ bool zp_writer_record(zp_writer* w, const zp_attempt* attempt, uint64_t generati
 	memset(&job, 0, sizeof job);
 	job.attempt = *attempt;
 	job.generation = generation;
-	return sys_queue_post(&w->queue, record_job, w, dd_view_u8_make((const uint8_t*)&job, sizeof job)) == DD_OK;
+	return post_job(w, record_job, dd_view_u8_make((const uint8_t*)&job, sizeof job), record_discard);
 }
 
 bool zp_writer_shot(zp_writer* w, zp_picture* picture, uint64_t generation)
@@ -305,8 +329,7 @@ bool zp_writer_shot(zp_writer* w, zp_picture* picture, uint64_t generation)
 			memset(&job, 0, sizeof job);
 			job.picture = picture;
 			job.generation = generation;
-			if (sys_queue_post_owned(&w->queue, shot_job, w, dd_view_u8_make((const uint8_t*)&job, sizeof job),
-			                         shot_discard) == DD_OK)
+			if (post_job(w, shot_job, dd_view_u8_make((const uint8_t*)&job, sizeof job), shot_discard))
 			{
 				return true;
 			}
@@ -325,8 +348,9 @@ void zp_writer_stop(zp_writer* w)
 	}
 	LD_CHECK(sys_thread_id() == w->owner);
 	/* What waits runs to its end first: a save the pilot made reaches the disk before the game goes, and each
-	   screenshot frees its picture. Nothing more is posted meanwhile, as only this thread posts. */
-	while (sys_queue_size(&w->queue) > 0)
+	   screenshot frees its picture. Nothing more is posted meanwhile, as only this thread posts. The queue's size would not
+	   do: the strand takes a batch out of the queue and may put its tail back, and stopping it then discards that tail. */
+	while (sys_atomic_load_u32(&w->pending) > 0)
 	{
 		sys_sleep_ms(1);
 	}

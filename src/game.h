@@ -160,7 +160,7 @@ typedef struct zp_relic
    target. */
 typedef struct zp_run_stats
 {
-	float shield_spent;
+	float hull_left;
 	float fuel_left;
 	bool orb_reached;
 	bool orb_extracted;
@@ -224,10 +224,16 @@ typedef struct zp_game
 	int32_t ship_body;
 	zp_vec2 ship_pos, ship_vel;
 	float ship_ang, ship_ang_vel;
-	float fuel, shield, dilation;
+	float fuel, dilation;
+	float shield; /* the field: pushes the ship off what is solid and takes shots and blasts; comes back for fuel */
+	float
+		hull; /* what is left of the ship: only what gets past the field takes any, nothing gives it back, and none is death */
 	float thrust_vis, retro_vis, gun_cooldown, shield_vis;
-	float shield_lock, shield_flash, shield_prox;
-	bool thrusting, retro, overcharge, tractor;
+	float shield_lock;  /* seconds the emitter is offline after a heavy knock: no field, no push, no recharge */
+	float shield_pause; /* seconds a lighter hit holds the recharge back; the field stays up */
+	float shield_flash, shield_prox;
+	zp_vec2 shield_push; /* toward what the field is pushing off, as long as the push is hard: 0 to 1, smoothed */
+	bool thrusting, retro, tractor;
 	bool tractor_press; /* pending edge, consumed by the next physics step */
 	bool orb_released_while_held;
 	bool fire_press;

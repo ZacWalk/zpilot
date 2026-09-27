@@ -46,11 +46,6 @@ static zp_binding binding_for(zp_key key)
 		b.codes[2] = ZP_POINTER_TRACTOR;
 		b.count = 3;
 		break;
-	case ZP_KEY_SHIELD:
-		b.codes[0] = 0x11;
-		b.codes[1] = 'Q';
-		b.count = 2;
-		break;
 	case ZP_KEY_SLOW:
 		b.codes[0] = 0x09;
 		b.codes[1] = 'F';
