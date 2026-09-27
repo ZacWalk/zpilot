@@ -1402,7 +1402,7 @@ static void hull_takes_what_gets_past_the_field(dd_test* t)
 		game.shield_flash = 0;
 		game.shield_pause = 1.0f;
 		step();
-		DD_EXPECT_NEAR(t, pierced - 3.0f, game.hull, 0.01);
+		DD_EXPECT_NEAR(t, (double)pierced - 3.0, (double)game.hull, 0.01);
 	}
 
 	game.hull = 1.0f;
