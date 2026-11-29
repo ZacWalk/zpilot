@@ -20,9 +20,12 @@ namespace zp
 			return core::color(saturatef(c.x), saturatef(c.y), saturatef(c.z), saturatef(c.w));
 		}
 
+		// In full, from where the game runs: core::file_path reads a name with no folder before it as a folder.
 		core::file_path SharedPath(const std::filesystem::path& path)
 		{
-			const auto utf8 = path.u8string();
+			std::error_code error;
+			const auto full = std::filesystem::absolute(path, error);
+			const auto utf8 = (error ? path : full).u8string();
 			return core::file_path(std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size()));
 		}
 
@@ -35,42 +38,23 @@ namespace zp
 				const auto created = platform::create_folder(folder);
 				if (created.failed() && !platform::is_directory(folder))
 				{
-					core::trace("zpilot: screenshot directory creation failed: " + created.error_message);
+					core::log("zpilot", "screenshot directory creation failed: " + created.error_message);
 					return false;
 				}
 			}
 
-			const auto opened = platform::create_atomic_file_writer_result(target);
-			if (!opened.success())
+			const auto saved = platform::write_file_atomically(target, bytes);
+			if (!saved)
 			{
-				core::trace("zpilot: screenshot staging failed: " + opened.result.error_message);
-				return false;
-			}
-			const auto writer = opened.writer;
-			const auto written = writer->write(std::span<const uint8_t>(bytes.data(), bytes.size()));
-			if (written.failed())
-			{
-				core::trace("zpilot: screenshot staging write failed: " + written.error_message);
-				return false;
-			}
-			const auto flushed = writer->flush();
-			if (flushed.failed())
-			{
-				core::trace("zpilot: screenshot flush failed: " + flushed.error_message);
-				return false;
-			}
-			const auto committed = writer->commit();
-			if (committed.failed())
-			{
-				core::trace("zpilot: screenshot publication failed: " + committed.error_message);
+				core::log("zpilot", "screenshot publication failed: " + saved.error_message);
 				return false;
 			}
 			const auto published = platform::file_attributes(target);
 			if (!published.exists())
 			{
 				if (published.presence == platform::file_presence::unknown)
-					core::trace("zpilot: screenshot publication query failed");
-				else core::trace("zpilot: screenshot publication reported success but file is missing");
+					core::log("zpilot", "screenshot publication query failed");
+				else core::log("zpilot", "screenshot publication reported success but file is missing");
 				return false;
 			}
 			return true;
@@ -323,36 +307,34 @@ namespace zp
 	bool SavePng(const core::surface& picture, const std::filesystem::path& path)
 	{
 		if (picture.empty()) return false;
-		const auto format = picture.format();
-		if (format != core::texture_format::ARGB && format != core::texture_format::RGB)
+		if (!core::is_packed(picture.format()))
 		{
-			core::trace("zpilot: screenshot surface is not packed 32-bit");
+			core::log("zpilot", "screenshot surface is not packed 32-bit");
 			return false;
 		}
 		std::vector<uint8_t> png;
 		try
 		{
 			// The fourth byte carries no colour: a window has no use for alpha.
-			const libfiles::image_view image = {
-				picture.pixels(), picture.stride(), picture.width(), picture.height(), libfiles::pixel_format::bgrx8,
-			};
-			auto encoded = libfiles::encode_png(image, 1, {});
-			for (const auto& note : encoded.notes) core::trace("zpilot: PNG encoder: " + note);
-			if (encoded.data.empty())
+			auto drawn = picture.view();
+			drawn.format = core::pixel_format::bgrx8;
+			auto encoded = libfiles::encode_png(core::view_as<libfiles::image_view>(drawn), {});
+			if (!encoded)
 			{
-				core::trace("zpilot: PNG encode returned no data");
+				core::log("zpilot", "PNG encode failed: " + std::string(encoded.message()));
 				return false;
 			}
-			png = std::move(encoded.data);
-		}
-		catch (const libfiles::encode_error& error)
-		{
-			core::trace(std::string("zpilot: PNG encode failed: ") + error.what());
-			return false;
+			for (const auto& note : encoded->notes) core::log("zpilot", "PNG encoder: " + note);
+			if (encoded->data.empty())
+			{
+				core::log("zpilot", "PNG encode returned no data");
+				return false;
+			}
+			png = std::move(encoded->data);
 		}
 		catch (const std::bad_alloc&)
 		{
-			core::trace("zpilot: PNG encode ran out of memory");
+			core::log("zpilot", "PNG encode ran out of memory");
 			return false;
 		}
 		return PublishPng(path, png);

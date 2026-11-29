@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "zpilot"
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: "Zac"
+    family-names: "Walker"
+    alias: "ZacWalk"
+    website: "https://github.com/ZacWalk"
+repository-code: "https://github.com/ZacWalk/zpilot"
+abstract: >-
+  zpilot is a gravity-and-thrust cave flyer for Windows and Linux, in the spirit
+  of Thrust and XPilot. You fly a rocket through tunnels bored into a planet that
+  has been cut in half, hauling an orb on a chain. It is drawn in 2D in a 16-bit
+  home computer's style and has no assets of any kind: everything is generated.
+keywords:
+  - "game"
+  - "procedural generation"
+  - "physics simulation"
+  - "2D graphics"
+  - "C++20"
+license: MIT

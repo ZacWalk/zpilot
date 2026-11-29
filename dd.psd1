@@ -5,7 +5,7 @@
         type = 'gui'
         'default-target' = 'app'
     }
-    dependencies = @{ owner = 'application' }
+    dependencies = @{ owner = 'dd' }
     requirements = @{
         tools = @{
             python = @{ minimum = '3.9.0' }
@@ -15,6 +15,10 @@
         'x64-windows' = @{
             debug = 'debug'
             release = 'release'
+        }
+        'x64-linux' = @{
+            debug = 'linux-debug'
+            release = 'linux-release'
         }
     }
     targets = @(

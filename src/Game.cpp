@@ -1,6 +1,9 @@
 #include "Game.h"
 
 #include <cstdio>
+#include <format>
+
+#include <libdesktop/core/json_writer.h>
 
 namespace zp
 {
@@ -360,7 +363,67 @@ namespace zp
 
 	void Game::ScreenshotSaved(bool saved)
 	{
-		if (saved) Message("SCREENSHOT SAVED", 1.5f);
+		Message(saved ? "SCREENSHOT SAVED" : "SCREENSHOT FAILED", 1.5f);
+	}
+
+	const char* Game::Objective() const
+	{
+		return podAttached_                               ? "HAUL THE ORB TO THE EXIT"
+		       : !run_.orbReached                         ? "TRACTOR THE ORB"
+		       : (spec_.reactorHits > 0 && !reactorDead_) ? "BREAK THE FACTORY"
+		                                                  : "CLIMB OUT THE TOP";
+	}
+
+	std::string Game::Describe(core::json::writer& json) const
+	{
+		static const char* const kScreens[] = {"title", "star map", "briefing", "flying", "ship lost", "results"};
+		const char* screen = kScreens[static_cast<int>(mode_)];
+		json.text("screen", screen);
+		json.boolean("muted", audio_->Muted());
+		if (mode_ == Mode::Title) return audio_->Muted() ? "title (muted)" : "title";
+
+		const int planet = mode_ == Mode::Grid ? gridSel_ : spec_.index;
+		const LevelSpec& spec = mode_ == Mode::Grid ? specs_[(size_t)gridSel_] : spec_;
+		json.integer("planet", planet + 1);
+		json.text("planet_name", spec.name);
+		std::string text = std::format("{} - planet {:02d} {} ({})", screen, planet + 1, spec.name, spec.archetypeName);
+		if (mode_ == Mode::Grid)
+		{
+			const bool open = profile_.Unlocked(planet);
+			const PlanetRecord& record = profile_.At(planet);
+			json.boolean("unlocked", open);
+			json.integer("attempts", record.attempts);
+			json.integer("best", record.bestScore);
+			if (!open) text += ", locked";
+			else if (record.attempted)
+				text += std::format(", best {}%, attempts {}", record.bestScore, record.attempts);
+			else text += ", unflown";
+		}
+		else if (mode_ == Mode::Results)
+		{
+			const char* outcome = run_.completed ? "orbit achieved" : run_.lost ? "ship lost" : "abandoned";
+			json.integer("score", run_.percent);
+			json.boolean("completed", run_.completed);
+			text += std::format(": {}, score {}%", outcome, run_.percent);
+		}
+		else
+		{
+			json.integer("score", LiveScore());
+			json.integer("fuel", (int)fuel_);
+			json.integer("field", (int)shield_);
+			json.boolean("paused", paused_);
+			json.boolean("manual", showHelp_);
+			text += std::format(": score {}%, fuel {}%, field {}%", LiveScore(), (int)fuel_, (int)shield_);
+			if (mode_ == Mode::Playing)
+			{
+				json.text("objective", Objective());
+				text += std::format(", objective {}", Objective());
+			}
+			if (paused_) text += " (paused)";
+			if (showHelp_) text += " (manual open)";
+		}
+		if (audio_->Muted()) text += " (muted)";
+		return text;
 	}
 
 	void Game::Step(float dt)
@@ -373,6 +436,8 @@ namespace zp
 		{
 			audio_->SetMuted(!audio_->Muted());
 			audio_->Play(SFX_UI);
+			// The key toggles, so it says which way it went: a session out of sight starts muted.
+			Message(audio_->Muted() ? "SOUND OFF" : "SOUND ON", 1.5f);
 		}
 		// The manual is only ever drawn over a mission. Toggled anywhere else it
 		// would stay armed unseen and pop up over the next briefing.
@@ -709,7 +774,7 @@ namespace zp
 				Emit(rl.p, {0, 0}, 60, Vec3(2.6f, 2.2f, 0.6f), Vec3(0.8f, 0.4f, 0.1f), 0.5f, 1.8f, 0.3f, 1.0f, kTau,
 				     24.0f, false);
 				char buf[64];
-				sprintf_s(buf, "RELIC RECOVERED  %d/%d", run_.relics, (int)relics_.size());
+				std::snprintf(buf, sizeof(buf), "RELIC RECOVERED  %d/%d", run_.relics, (int)relics_.size());
 				Message(buf, 2.0f);
 			}
 		}
@@ -1201,7 +1266,8 @@ namespace zp
 					else
 					{
 						char buf[96];
-						sprintf_s(buf, "FACTORY %d/%d - DEFENCES OFFLINE", reactorHits_, spec_.reactorHits);
+						std::snprintf(buf, sizeof(buf), "FACTORY %d/%d - DEFENCES OFFLINE", reactorHits_,
+						              spec_.reactorHits);
 						Message(buf, 2.0f);
 					}
 				}
@@ -1822,6 +1888,17 @@ namespace zp
 		constexpr int kBarLines = 12;
 		// How fast the star map's sky drifts by at most, in world units a second.
 		constexpr float kMapDrift = 3.0f;
+		// The screens are laid out at 1600x900 and grow with the height. Below these they shrink to fit: the height
+		// the manual needs, and the width the star map needs for its longest names across their cards. Never below
+		// kUiMinScale, under which the strokes are too thin to read.
+		constexpr float kUiFitHeight = 780.0f;
+		constexpr float kUiFitWidth = 1280.0f;
+		constexpr float kUiMinScale = 0.5f;
+
+		float UiScale(const float W, const float H)
+		{
+			return std::max(kUiMinScale, std::min({std::max(1.0f, H / 900.0f), H / kUiFitHeight, W / kUiFitWidth}));
+		}
 
 		// The HUD's inks, bright on dark glass.
 		const Vec4 kCyan = Hex(0x77DDFF);
@@ -2480,7 +2557,7 @@ namespace zp
 	{
 		Renderer& r = r_;
 		const float W = r.Width(), H = r.Height();
-		const float s = std::max(1.0f, H / 900.0f);
+		const float s = UiScale(W, H);
 		char buf[160];
 
 		// Anything critical pulses, because a bar that is merely short is easy to
@@ -2504,14 +2581,14 @@ namespace zp
 		// The score is the rubric as it stands, so the player can watch fuel and
 		// field damage eat into it while they fly.
 		int live = LiveScore();
-		sprintf_s(buf, "SCORE %d%%", live);
+		std::snprintf(buf, sizeof(buf), "SCORE %d%%", live);
 		float scoreW = GlyphTextWidth(buf, 22 * s);
 		char levelBuf[160];
-		sprintf_s(levelBuf, "%02d  %s", spec_.index + 1, spec_.name);
+		std::snprintf(levelBuf, sizeof(levelBuf), "%02d  %s", spec_.index + 1, spec_.name);
 		float levelW = GlyphTextWidth(levelBuf, 14 * s);
 		char statBuf[160];
-		sprintf_s(statBuf, "BEST %d%%   RELICS %d/%d", profile_.At(spec_.index).bestScore, run_.relics,
-		          (int)relics_.size());
+		std::snprintf(statBuf, sizeof(statBuf), "BEST %d%%   RELICS %d/%d", profile_.At(spec_.index).bestScore,
+		              run_.relics, (int)relics_.size());
 		float statW = GlyphTextWidth(statBuf, 13 * s);
 		float clusterW = std::max(scoreW, std::max(levelW, statW));
 		HudPanel(r, {W - clusterW - 40 * s, 14 * s}, {clusterW + 26 * s, 96 * s});
@@ -2523,10 +2600,7 @@ namespace zp
 		// Persistent objective line: the briefing scrolls away, this does not.
 		if (mode_ == Mode::Playing)
 		{
-			const char* goal = podAttached_                               ? "HAUL THE ORB TO THE EXIT"
-			                   : !run_.orbReached                         ? "TRACTOR THE ORB"
-			                   : (spec_.reactorHits > 0 && !reactorDead_) ? "BREAK THE FACTORY"
-			                                                              : "CLIMB OUT THE TOP";
+			const char* goal = Objective();
 			float gw = GlyphTextWidth(goal, 14 * s);
 			CentredPanel(r, W * 0.5f, 26 * s, gw, 14 * s, 12 * s, 0.6f);
 			DrawGlyphTextCentred(r, goal, {W * 0.5f, 26 * s}, 14 * s, kGreen, 1.2f * s);
@@ -2625,14 +2699,14 @@ namespace zp
 		// The manual replaces the centre cards rather than being read through them.
 		if (mode_ == Mode::Briefing && !showHelp_)
 		{
-			sprintf_s(buf, "GRAVITY %.1f   TURRETS %d   DRUMS %d", spec_.gravity, (int)turrets_.size(),
-			          spec_.tankCount);
+			std::snprintf(buf, sizeof(buf), "GRAVITY %.1f   TURRETS %d   DRUMS %d", spec_.gravity, (int)turrets_.size(),
+			              spec_.tankCount);
 			CentredPanel(r, W * 0.5f, H * 0.30f, GlyphTextWidth(buf, 13 * s) * 1.15f, 210 * s, 30 * s, 0.78f);
 			DrawGlyphTextCentred(r, buf, {W * 0.5f, H * 0.30f + 100 * s}, 13 * s, kCyan, 1.1f * s);
 			if (!mines_.empty() || !drones_.empty() || !wells_.empty())
 			{
-				sprintf_s(buf, "MINES %d   DRONES %d   GRAVITY WELLS %d", (int)mines_.size(), (int)drones_.size(),
-				          (int)wells_.size());
+				std::snprintf(buf, sizeof(buf), "MINES %d   DRONES %d   GRAVITY WELLS %d", (int)mines_.size(),
+				              (int)drones_.size(), (int)wells_.size());
 				DrawGlyphTextCentred(r, buf, {W * 0.5f, H * 0.30f + 122 * s}, 13 * s, kWarm, 1.1f * s);
 			}
 			DrawChromeTextCentred(r, spec_.name, {W * 0.5f, H * 0.30f}, 44 * s, 5.0f * s);
@@ -2690,7 +2764,7 @@ namespace zp
 			                       "",
 			                       "F1 HELP   F3 MUTE   F11 FULLSCREEN",
 			                       "P PAUSE   R RETRY   ESC STAR MAP"};
-			const int n = (int)_countof(lines);
+			const int n = (int)std::size(lines);
 			const float ls = 15 * s, lh = 27 * s, pad = 34 * s;
 			float wide = 0;
 			for (auto& l : lines) wide = std::max(wide, GlyphTextWidth(l, ls));
@@ -2709,7 +2783,7 @@ namespace zp
 	{
 		Renderer& r = r_;
 		const float W = r.Width(), H = r.Height();
-		const float s = std::max(1.0f, H / 900.0f);
+		const float s = UiScale(W, H);
 
 		// Raster bars sweeping behind the logo: each one a copper ramp, a palette
 		// colour per line, up to a bright centre line and back down.
@@ -2768,12 +2842,13 @@ namespace zp
 	{
 		Renderer& r = r_;
 		const float W = r.Width(), H = r.Height();
-		const float s = std::max(1.0f, H / 900.0f);
+		const float s = UiScale(W, H);
 		char buf[160];
 
 		DrawChromeTextCentred(r, "STAR MAP", {W * 0.5f, 22 * s}, 34 * s, 4.5f * s);
-		sprintf_s(buf, "COMPLETION %d%%   GOLD %d/%d   SILVER+ %d/%d", profile_.TotalPercent() / kPlanetCount,
-		          profile_.MedalCount(MEDAL_GOLD), kPlanetCount, profile_.MedalCount(MEDAL_SILVER), kPlanetCount);
+		std::snprintf(buf, sizeof(buf), "COMPLETION %d%%   GOLD %d/%d   SILVER+ %d/%d",
+		              profile_.TotalPercent() / kPlanetCount, profile_.MedalCount(MEDAL_GOLD), kPlanetCount,
+		              profile_.MedalCount(MEDAL_SILVER), kPlanetCount);
 		DrawGlyphTextCentred(r, buf, {W * 0.5f, 68 * s}, 14 * s, kWarm, 1.2f * s);
 
 		const float pad = 13 * s;
@@ -2850,14 +2925,14 @@ namespace zp
 				                     1.3f * s);
 
 			// A locked planet keeps its name: the number is all the card gives away.
-			if (open) sprintf_s(buf, "%02d %s", i + 1, specs_[(size_t)i].name);
-			else sprintf_s(buf, "%02d", i + 1);
+			if (open) std::snprintf(buf, sizeof(buf), "%02d %s", i + 1, specs_[(size_t)i].name);
+			else std::snprintf(buf, sizeof(buf), "%02d", i + 1);
 			DrawGlyphTextCentred(r, buf, {cx + cardW * 0.5f, cy + cardH - 26 * s}, 12 * s, open ? kCyan : Hex(0x4D5D80),
 			                     1.0f * s);
 
 			if (open && rec.attempted)
 			{
-				sprintf_s(buf, "%d%%", rec.bestScore);
+				std::snprintf(buf, sizeof(buf), "%d%%", rec.bestScore);
 				DrawGlyphTextCentred(r, buf, {cx + cardW * 0.5f, cy + cardH - 13 * s}, 11 * s, MedalColour(rec.medal),
 				                     1.0f * s);
 				// Relic pips: the reason to fly a cleared planet again.
@@ -2890,12 +2965,12 @@ namespace zp
 		float dy = y0 + kPlanetRows * (cardH + pad) + 10 * s;
 		if (profile_.Unlocked(gridSel_))
 		{
-			sprintf_s(buf, "%s   %s   SYSTEM %d", sel.name, sel.archetypeName, sel.row + 1);
+			std::snprintf(buf, sizeof(buf), "%s   %s   SYSTEM %d", sel.name, sel.archetypeName, sel.row + 1);
 			DrawGlyphTextCentred(r, buf, {W * 0.5f, dy}, 18 * s, kCyan, 1.6f * s);
 			if (rec.attempted)
 			{
-				sprintf_s(buf, "BEST %d%% %s   RELICS %d/3   ATTEMPTS %u", rec.bestScore, MedalName(rec.medal),
-				          rec.relics, rec.attempts);
+				std::snprintf(buf, sizeof(buf), "BEST %d%% %s   RELICS %d/3   ATTEMPTS %u", rec.bestScore,
+				              MedalName(rec.medal), rec.relics, rec.attempts);
 				DrawGlyphTextCentred(r, buf, {W * 0.5f, dy + 26 * s}, 13 * s, MedalColour(rec.medal), 1.1f * s);
 			}
 			else
@@ -2918,7 +2993,7 @@ namespace zp
 	{
 		Renderer& r = r_;
 		const float W = r.Width(), H = r.Height();
-		const float s = std::max(1.0f, H / 900.0f);
+		const float s = UiScale(W, H);
 		char buf[160];
 
 		r.Rect(0, 0, W, H, Vec4(0.01f, 0.02f, 0.05f, 0.78f));
@@ -2930,7 +3005,7 @@ namespace zp
 		DrawGlyphTextCentred(r, run_.completed ? spec_.name : failReason_, {W * 0.5f, top + 52 * s}, 20 * s, kWarm,
 		                     1.6f * s);
 
-		sprintf_s(buf, "%d%%", run_.percent);
+		std::snprintf(buf, sizeof(buf), "%d%%", run_.percent);
 		DrawChromeTextCentred(r, buf, {W * 0.5f, top + 92 * s}, 64 * s, 8.0f * s);
 		if (run_.medal > MEDAL_NONE)
 			DrawGlyphTextCentred(r, MedalName(run_.medal), {W * 0.5f, top + 172 * s}, 22 * s, MedalColour(run_.medal),
@@ -2959,12 +3034,13 @@ namespace zp
 		for (int i = 0; i < 4; ++i)
 		{
 			bool weak = i == worst && run_.completed;
-			sprintf_s(buf, "%-16s %2d / %2d", lines[i].label, lines[i].got, lines[i].max);
+			std::snprintf(buf, sizeof(buf), "%-16s %2d / %2d", lines[i].label, lines[i].got, lines[i].max);
 			DrawGlyphTextCentred(r, buf, {W * 0.5f, ly}, 16 * s, weak ? kWarm : kCyan, 1.3f * s);
 			ly += 26 * s;
 		}
 
-		sprintf_s(buf, "FUEL %.0f%%   FIELD SPENT %.0f   RELICS %d/3", run_.fuelLeft, run_.shieldSpent, run_.relics);
+		std::snprintf(buf, sizeof(buf), "FUEL %.0f%%   FIELD SPENT %.0f   RELICS %d/3", run_.fuelLeft, run_.shieldSpent,
+		              run_.relics);
 		DrawGlyphTextCentred(r, buf, {W * 0.5f, ly + 8 * s}, 13 * s, kGreen, 1.1f * s);
 
 		if (run_.best) DrawGlyphTextCentred(r, "NEW PERSONAL BEST", {W * 0.5f, ly + 34 * s}, 18 * s, kGold, 1.5f * s);

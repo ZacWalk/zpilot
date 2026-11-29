@@ -331,7 +331,8 @@ No textures, no models, no sprites, no sound files, no fonts. Rock, ships,
 props, glyphs, music and effects are all produced in code from a seed.
 
 The desktop icon follows the same rule: Python vector instructions are rasterised
-into a build-generated Windows resource, never an imported or runtime-loaded asset.
+into a build-generated resource — a Windows icon, or the bitmap a Linux window
+shows — never an imported or runtime-loaded asset.
 
 This is a constraint, and the point of the project. When something looks flat or
 repetitive, the answer is a **better algorithm**, not an asset.
@@ -437,22 +438,43 @@ actions; the mouse buttons are two more codes.
 Everything visible goes through libdesktop's 2D API. `Renderer` wraps a
 `render::draw_context` with the world-to-screen camera, and the whole frame is
 crisp polygons, rectangles, lines and gradient fills drawn through it —
-Direct3D 11 in the window, the software renderer in a screenshot. zpilot has no
-shaders, no meshes and no Direct3D code of its own.
+Direct3D 11 in the window on Windows, the software renderer in a screenshot and
+in the window on Linux. zpilot has no shaders, no meshes and no Direct3D code of
+its own.
 
 A screenshot, from F12 or the capture, draws the canvas again with
 `ui::render_to_surface` at the shot's size. The pixels go to libfiles' PNG
 encoder and the finished bytes are published through the shared atomic file
 service, so a failed shot never leaves a stale or half written file behind.
+F12's shot is named for the time, `zpilot_<ms>.png`, in the folder the game
+runs from, and the HUD says whether it was saved.
 
 `--capture-headless` runs the same application with the shell's offscreen
 window: shown, so that it paints, but cloaked from the desktop, never focused
 and never brought to the front, which the capture checks before and during the
-run. The capture replaces the shell's wall-clock loop with its own — one step
-per frame, the script's keys pressed through `key_input`, its taps posted to the
-window as real key messages that go down and up inside one frame, then a
-present — so the script lands on the same frames however long a frame takes to
-draw. The test runner keeps every capture in a fresh directory and verifies the
-results act's isolated save file as well as both untouched player profiles.
-`-capture` is the visible variant. Only `Main.cpp` calls Windows directly: for
-that offscreen check and for the posted taps.
+run. The capture steps through the shell's `run_steps` rather than its
+wall-clock loop — one step per frame, before which the script checks the window
+is still out of sight, posts its taps to the window as real key messages that
+go down and up inside one frame and presses its keys through `key_input`, and
+after which the frame's shots are taken and it is presented — so the script
+lands on the same frames however long a frame takes to draw. The test runner
+keeps every capture in a fresh directory, its settings in that directory
+(`-profile:`), and verifies the results act's isolated save file as well as the
+player's untouched profiles and settings.
+`-capture` is the visible variant. Both checks go through libdesktop's own
+answers - `ui::is_hidden_from_desktop` and `ui::post_key` - so zpilot calls
+no operating system directly.
+
+On Linux the offscreen window is an SDL window libdesktop keeps hidden and
+unable to take the keyboard, which the same check reads, and the taps are SDL
+key events queued on the window, which still land both edges inside one frame.
+
+`-mcp` serves the window to an agent through libdesktop's agent mode: the same
+offscreen window, drawn by the software renderer, with the synthesiser muted,
+unless `-mcp-ui:visible` asks for the window on the desktop. Its `ui_state`
+says what the screen shows - the planet and, on the star map, its record, and in
+flight the score, fuel, field and objective (`Game::Describe`). A session reads
+the player's record but saves nothing to it (`Profile::ReadOnly`), as libdesktop
+keeps a session's settings, so what an agent flies never changes what the
+player's next start finds; `-profile:<folder>` gives it a record of its own,
+which it does save.
