@@ -46,10 +46,11 @@ namespace zp
 
 	// ---------------------------------------------------------------- lifecycle
 
-	bool Game::Init(Synth* s, const Input* in)
+	bool Game::Init(const Input* in)
 	{
-		audio_ = s;
+		if (!in) return false;
 		win_ = in;
+		audioEvents_.clear();
 
 		// Made things are smooth and take a highlight; natural things are faceted
 		// in the rock's colours instead. Nothing gets both.
@@ -79,8 +80,25 @@ namespace zp
 		StartPlanet(0);
 		mode_ = Mode::Title;
 		modeTime_ = 0;
-		audio_->SetMusic(0, spec_.seed);
+		UpdateAudio();
 		return true;
+	}
+
+	void Game::SetMuted(bool muted)
+	{
+		audioState_.muted = muted;
+	}
+
+	std::vector<AudioEvent> Game::TakeAudioEvents()
+	{
+		std::vector<AudioEvent> drained;
+		drained.swap(audioEvents_);
+		return drained;
+	}
+
+	void Game::EmitAudio(SfxId id, float pitch, float gain, float delay)
+	{
+		if (audioEvents_.size() < kMaxAudioEvents) audioEvents_.push_back({id, pitch, gain, delay});
 	}
 
 	// Every planet card shows the real cavern, generated once at a quarter of the
@@ -379,8 +397,8 @@ namespace zp
 		static const char* const kScreens[] = {"title", "star map", "briefing", "flying", "ship lost", "results"};
 		const char* screen = kScreens[static_cast<int>(mode_)];
 		json.text("screen", screen);
-		json.boolean("muted", audio_->Muted());
-		if (mode_ == Mode::Title) return audio_->Muted() ? "title (muted)" : "title";
+		json.boolean("muted", audioState_.muted);
+		if (mode_ == Mode::Title) return audioState_.muted ? "title (muted)" : "title";
 
 		const int planet = mode_ == Mode::Grid ? gridSel_ : spec_.index;
 		const LevelSpec& spec = mode_ == Mode::Grid ? specs_[(size_t)gridSel_] : spec_;
@@ -422,8 +440,196 @@ namespace zp
 			if (paused_) text += " (paused)";
 			if (showHelp_) text += " (manual open)";
 		}
-		if (audio_->Muted()) text += " (muted)";
+		if (audioState_.muted) text += " (muted)";
 		return text;
+	}
+
+	std::string Game::DescribePlanets(core::json::writer& json) const
+	{
+		json.integer("count", static_cast<int64_t>(specs_.size()))
+			.integer("selected", gridSel_ + 1)
+			.key("planets")
+			.array();
+		int unlocked_count = 0;
+		for (size_t i = 0; i < specs_.size(); ++i)
+		{
+			const int idx = static_cast<int>(i);
+			const LevelSpec& s = specs_[i];
+			const bool open = profile_.Unlocked(idx);
+			if (open) ++unlocked_count;
+			const PlanetRecord& rec = profile_.At(idx);
+			json.object()
+				.integer("planet", idx + 1)
+				.text("name", s.name)
+				.text("archetype", s.archetypeName)
+				.number("gravity", std::round(s.gravity * 10.0) / 10.0)
+				.boolean("unlocked", open)
+				.boolean("attempted", rec.attempted)
+				.integer("attempts", rec.attempts)
+				.integer("best", rec.bestScore)
+				.end_object();
+		}
+		json.end_array().integer("unlocked", unlocked_count);
+		return std::format("{} planets ({} unlocked, selected {:02d})", specs_.size(), unlocked_count, gridSel_ + 1);
+	}
+
+	std::string Game::DescribeTelemetry(core::json::writer& json) const
+	{
+		auto text = Describe(json);
+		if (mode_ != Mode::Briefing && mode_ != Mode::Playing && mode_ != Mode::Dying) return text;
+
+		const auto round1 = [](const double v)
+		{
+			return std::round(v * 10.0) / 10.0;
+		};
+		const double angle_deg = std::fmod(shipAng_ * 180.0 / 3.14159265358979323846 + 360.0, 360.0);
+		const double speed = std::hypot(shipVel_.x, shipVel_.y);
+		// Field::Sample is negative in open air, positive inside rock; negate so positive means wall clearance.
+		const double clearance = -static_cast<double>(field_.Sample(shipPos_));
+
+		json.key("ship")
+			.object()
+			.number("x", round1(shipPos_.x))
+			.number("y", round1(shipPos_.y))
+			.number("vx", round1(shipVel_.x))
+			.number("vy", round1(shipVel_.y))
+			.number("speed", round1(speed))
+			.number("angle_deg", round1(angle_deg))
+			.number("wall_clearance", round1(clearance))
+			.number("dilation", round1(dilation_))
+			.boolean("tractor", tractor_)
+			.boolean("shield", overcharge_)
+			.end_object();
+		json.key("orb")
+			.object()
+			.number("x", round1(podPos_.x))
+			.number("y", round1(podPos_.y))
+			.boolean("attached", podAttached_)
+			.boolean("delivered", podDelivered_)
+			.end_object();
+		json.key("factory")
+			.object()
+			.number("x", round1(reactorPos_.x))
+			.number("y", round1(reactorPos_.y))
+			.boolean("destroyed", reactorDead_)
+			.integer("hits", reactorHits_)
+			.integer("hits_needed", spec_.reactorHits)
+			.end_object();
+		json.number("escape_y", round1(field_.escapeY));
+
+		int turrets_alive = 0, mines_alive = 0, drones_alive = 0, fuels_alive = 0, relics_left = 0;
+		struct poi
+		{
+			const char* kind;
+			Vec2 pos;
+			double dist;
+		};
+		std::vector<poi> nearby;
+		const auto add_poi = [&](const char* kind, const Vec2 p)
+		{
+			const double d = std::hypot(p.x - shipPos_.x, p.y - shipPos_.y);
+			if (d <= 80.0) nearby.push_back({kind, p, d});
+		};
+		for (const auto& t : turrets_)
+			if (t.alive)
+			{
+				++turrets_alive;
+				add_poi("turret", t.pos);
+			}
+		for (const auto& m : mines_)
+			if (m.alive)
+			{
+				++mines_alive;
+				add_poi("mine", m.p);
+			}
+		for (const auto& d : drones_)
+			if (d.alive)
+			{
+				++drones_alive;
+				add_poi("drone", d.p);
+			}
+		for (const auto& fc : fuel_cells_)
+			if (fc.alive)
+			{
+				++fuels_alive;
+				add_poi("fuel", fc.p);
+			}
+		for (const auto& rl : relics_)
+			if (!rl.taken)
+			{
+				++relics_left;
+				add_poi("relic", rl.p);
+			}
+
+		std::ranges::sort(nearby, [](const poi& a, const poi& b) { return a.dist < b.dist; });
+		json.key("counts")
+			.object()
+			.integer("turrets", turrets_alive)
+			.integer("mines", mines_alive)
+			.integer("drones", drones_alive)
+			.integer("fuel_cells", fuels_alive)
+			.integer("relics", relics_left)
+			.end_object();
+		json.key("nearby").array();
+		for (size_t i = 0; i < nearby.size() && i < 12; ++i)
+		{
+			const auto& p = nearby[i];
+			json.object()
+				.text("kind", p.kind)
+				.number("x", round1(p.pos.x))
+				.number("y", round1(p.pos.y))
+				.number("dx", round1(p.pos.x - shipPos_.x))
+				.number("dy", round1(p.pos.y - shipPos_.y))
+				.number("distance", round1(p.dist))
+				.end_object();
+		}
+		json.end_array();
+
+		text += std::format(" [ship ({:.1f},{:.1f}) v=({:.1f},{:.1f}) ang {:.0f} deg, clearance {:.1f}]", shipPos_.x,
+		                    shipPos_.y, shipVel_.x, shipVel_.y, angle_deg, clearance);
+		return text;
+	}
+
+	bool Game::LaunchPlanet(const int index, const bool briefing, const bool pauseAfter)
+	{
+		if (index < 0 || index >= static_cast<int>(specs_.size()) || !profile_.Unlocked(index)) return false;
+		StartPlanet(index);
+		mode_ = briefing ? Mode::Briefing : Mode::Playing;
+		modeTime_ = 0;
+		showHelp_ = false;
+		paused_ = pauseAfter;
+		return true;
+	}
+
+	void Game::ReturnToGrid()
+	{
+		mode_ = Mode::Grid;
+		modeTime_ = 0;
+		paused_ = false;
+		showHelp_ = false;
+	}
+
+	void Game::SetPaused(const bool paused)
+	{
+		if (mode_ == Mode::Playing || mode_ == Mode::Briefing) paused_ = paused;
+	}
+
+	void Game::SetManual(const bool show)
+	{
+		const bool inMission = mode_ == Mode::Briefing || mode_ == Mode::Playing || mode_ == Mode::Dying;
+		showHelp_ = inMission && show;
+	}
+
+	void Game::RestartPlanet(const bool pauseAfter)
+	{
+		if (mode_ == Mode::Briefing || mode_ == Mode::Playing || mode_ == Mode::Dying || mode_ == Mode::Results)
+		{
+			StartPlanet(spec_.index);
+			mode_ = Mode::Playing;
+			modeTime_ = 0;
+			showHelp_ = false;
+			paused_ = pauseAfter;
+		}
 	}
 
 	void Game::Step(float dt)
@@ -434,10 +640,10 @@ namespace zp
 		if (win_->Pressed(KEY_FULLSCREEN)) wantFullscreen_ = true;
 		if (win_->Pressed(KEY_MUTE))
 		{
-			audio_->SetMuted(!audio_->Muted());
-			audio_->Play(SFX_UI);
+			audioState_.muted = !audioState_.muted;
+			EmitAudio(SFX_UI);
 			// The key toggles, so it says which way it went: a session out of sight starts muted.
-			Message(audio_->Muted() ? "SOUND OFF" : "SOUND ON", 1.5f);
+			Message(audioState_.muted ? "SOUND OFF" : "SOUND ON", 1.5f);
 		}
 		// The manual is only ever drawn over a mission. Toggled anywhere else it
 		// would stay armed unseen and pop up over the next briefing.
@@ -459,7 +665,6 @@ namespace zp
 				showHelp_ = false;
 				mode_ = Mode::Grid;
 				modeTime_ = 0;
-				audio_->SetMusic(0, spec_.seed);
 			}
 			else if (mode_ == Mode::Grid)
 			{
@@ -488,7 +693,7 @@ namespace zp
 			camPos_.y = lerpf(camPos_.y, field_.startPos.y - 22.0f, damp(1.5f, dt));
 			if (win_->Pressed(KEY_START) || win_->Pressed(KEY_FIRE))
 			{
-				audio_->Play(SFX_UI);
+				EmitAudio(SFX_UI);
 				mode_ = Mode::Grid;
 				modeTime_ = 0;
 			}
@@ -504,7 +709,6 @@ namespace zp
 			{
 				mode_ = Mode::Playing;
 				modeTime_ = 0;
-				audio_->SetMusic(1, spec_.seed);
 				Message(spec_.reactorHits > 0 ? "BREAK THE FACTORY, LIFT THE ORB, CLIMB OUT"
 				                              : "LIFT THE ORB AND CLIMB OUT",
 				        3.0f);
@@ -554,7 +758,6 @@ namespace zp
 			{
 				mode_ = Mode::Grid;
 				modeTime_ = 0;
-				audio_->SetMusic(0, spec_.seed);
 			}
 			break;
 		}
@@ -575,18 +778,18 @@ namespace zp
 		if (nc != c || nr != r)
 		{
 			gridSel_ = nr * kPlanetCols + nc;
-			audio_->Play(SFX_UI, 1.0f + (r - nr) * 0.08f, 0.45f);
+			EmitAudio(SFX_UI, 1.0f + (r - nr) * 0.08f, 0.45f);
 		}
 		if (win_->Pressed(KEY_START) || win_->Pressed(KEY_FIRE))
 		{
 			if (profile_.Unlocked(gridSel_))
 			{
-				audio_->Play(SFX_LAUNCH);
+				EmitAudio(SFX_LAUNCH);
 				StartPlanet(gridSel_);
 			}
 			else
 			{
-				audio_->Play(SFX_HULL_HIT, 0.7f, 0.5f);
+				EmitAudio(SFX_HULL_HIT, 0.7f, 0.5f);
 			}
 		}
 	}
@@ -641,20 +844,20 @@ namespace zp
 		profile_.Save();
 		mode_ = Mode::Results;
 		modeTime_ = 0;
-		audio_->SetMusic(0, spec_.seed);
 	}
 
 	void Game::UpdateAudio()
 	{
 		bool playing = (mode_ == Mode::Playing && !paused_ && !showHelp_);
-		audio_->SetThrust(playing ? std::max(thrustVis_, retroVis_ * 0.6f) * (slowMo_ ? 0.55f : 1.0f) : 0.0f);
-		audio_->SetTractor(playing && tractor_ ? (podAttached_ ? 1.0f : 0.55f) : 0.0f,
-		                   saturatef(tetherTension_ * 0.5f));
+		audioState_.thrust = playing ? std::max(thrustVis_, retroVis_ * 0.6f) * (slowMo_ ? 0.55f : 1.0f) : 0.0f;
+		audioState_.tractor = playing && tractor_ ? (podAttached_ ? 1.0f : 0.55f) : 0.0f;
+		audioState_.tractorTension = saturatef(tetherTension_ * 0.5f);
 
 		int intensity = 1;
 		if (mode_ == Mode::Title || mode_ == Mode::Grid || mode_ == Mode::Results) intensity = 0;
 		else if (mode_ == Mode::Playing && (reactorHits_ > 0 || shield_ < 45.0f)) intensity = 2;
-		audio_->SetMusic(intensity, spec_.seed);
+		audioState_.musicIntensity = intensity;
+		audioState_.musicSeed = spec_.seed;
 	}
 
 	// ---------------------------------------------------------------- simulate
@@ -750,7 +953,7 @@ namespace zp
 				if (tractor_ && d > 3.0f) continue; // drawn in by the beam below
 				f.alive = false;
 				fuel_ = std::min(FUEL_MAX, fuel_ + 34.0f);
-				audio_->Play(SFX_PICKUP, rng_.range(0.95f, 1.1f));
+				EmitAudio(SFX_PICKUP, rng_.range(0.95f, 1.1f));
 				Emit(f.p, {0, 0}, 40, Vec3(0.4f, 2.0f, 1.0f), Vec3(0.1f, 0.4f, 0.6f), 0.5f, 1.6f, 0.3f, 0.9f, kTau,
 				     22.0f, false);
 				Message("FUEL CELL ABSORBED", 1.4f);
@@ -769,8 +972,8 @@ namespace zp
 			{
 				rl.taken = true;
 				++run_.relics;
-				audio_->Play(SFX_PICKUP, 1.35f);
-				audio_->Play(SFX_PICKUP, 1.7f, 0.8f, 0.12f);
+				EmitAudio(SFX_PICKUP, 1.35f);
+				EmitAudio(SFX_PICKUP, 1.7f, 0.8f, 0.12f);
 				Emit(rl.p, {0, 0}, 60, Vec3(2.6f, 2.2f, 0.6f), Vec3(0.8f, 0.4f, 0.1f), 0.5f, 1.8f, 0.3f, 1.0f, kTau,
 				     24.0f, false);
 				char buf[64];
@@ -790,16 +993,16 @@ namespace zp
 			if (!podAttached_)
 			{
 				failReason_ = "ABANDONED - THE ORB IS STILL DOWN THERE";
-				audio_->Play(SFX_UNLATCH, 0.7f);
+				EmitAudio(SFX_UNLATCH, 0.7f);
 				FinishRun(false);
 				return;
 			}
 			run_.orbExtracted = true;
 			podDelivered_ = true;
-			audio_->Play(SFX_LAUNCH, 1.0f, 1.0f);
-			audio_->Play(SFX_PICKUP, 1.0f, 0.9f, 0.15f);
-			audio_->Play(SFX_PICKUP, 1.25f, 0.9f, 0.35f);
-			audio_->Play(SFX_PICKUP, 1.5f, 0.9f, 0.55f);
+			EmitAudio(SFX_LAUNCH, 1.0f, 1.0f);
+			EmitAudio(SFX_PICKUP, 1.0f, 0.9f, 0.15f);
+			EmitAudio(SFX_PICKUP, 1.25f, 0.9f, 0.35f);
+			EmitAudio(SFX_PICKUP, 1.5f, 0.9f, 0.55f);
 			FinishRun(true);
 		}
 	}
@@ -919,7 +1122,7 @@ namespace zp
 			bl.hue = 0.12f;
 			bullets_.push_back(bl);
 			b.vel -= up * 1.1f;
-			audio_->Play(SFX_SHOT, rng_.range(0.94f, 1.08f), 0.9f);
+			EmitAudio(SFX_SHOT, rng_.range(0.94f, 1.08f), 0.9f);
 			Emit(bl.p, up * 6.0f, 6, Vec3(3.0f, 2.4f, 1.2f), Vec3(1.0f, 0.3f, 0.1f), 0.4f, 0.9f, 0.06f, 0.18f, 0.7f,
 			     10.0f, false);
 		}
@@ -987,7 +1190,7 @@ namespace zp
 		ropeJoints_.push_back(world_.AddDistance(prev, podBody_, prevLocal, Vec2(0, 0), seg, true, 0));
 
 		world_.Wake(podBody_);
-		audio_->Play(SFX_LATCH);
+		EmitAudio(SFX_LATCH);
 		Message("ORB TETHERED - IT SWINGS, SO FLY LIKE IT DOES", 2.4f);
 		Emit(podPos_, {0, 0}, 50, Vec3(2.4f, 1.2f, 3.0f), Vec3(0.5f, 0.1f, 0.8f), 0.5f, 1.8f, 0.3f, 0.9f, kTau, 20.0f,
 		     false);
@@ -1001,7 +1204,7 @@ namespace zp
 		for (int id : ropeLinks_) world_.RemoveBody(id);
 		ropeJoints_.clear();
 		ropeLinks_.clear();
-		audio_->Play(SFX_UNLATCH);
+		EmitAudio(SFX_UNLATCH);
 		Message("ORB RELEASED", 1.5f);
 	}
 
@@ -1087,13 +1290,13 @@ namespace zp
 
 		if (p.kind == PROP_TANK)
 		{
-			audio_->Play(SFX_EXPLODE_SMALL, rng_.range(0.62f, 0.82f), 1.0f);
+			EmitAudio(SFX_EXPLODE_SMALL, rng_.range(0.62f, 0.82f), 1.0f);
 			Blast(at, 12.0f + r * 4.0f, 36.0f, Vec3(2.8f, 1.3f, 0.3f));
 		}
 		else
 		{
 			Explode(at, violent ? 0.9f : 0.5f, Vec3(1.1f, 1.2f, 1.6f), false);
-			audio_->Play(SFX_EXPLODE_SMALL, rng_.range(1.1f, 1.35f), 0.55f);
+			EmitAudio(SFX_EXPLODE_SMALL, rng_.range(1.1f, 1.35f), 0.55f);
 		}
 	}
 
@@ -1131,11 +1334,144 @@ namespace zp
 			{
 				if (j < 0 || j >= world_.JointCount()) continue;
 				if (!world_.JointAt(j).justBroke) continue;
-				audio_->Play(SFX_HULL_HIT, rng_.range(1.4f, 1.8f), 0.45f);
+				EmitAudio(SFX_HULL_HIT, rng_.range(1.4f, 1.8f), 0.45f);
 				Emit(b.pos, {0, 0}, 10, Vec3(1.8f, 1.5f, 1.1f), Vec3(0.5f, 0.4f, 0.3f), 0.25f, 0.7f, 0.2f, 0.7f, kTau,
 				     12.0f, true);
 			}
 		}
+	}
+
+	bool Game::HitPlayerBullet(Bullet& b)
+	{
+		if (int pi = PropAt(b.p, 0.4f); pi >= 0)
+		{
+			Prop& pr = props_[(size_t)pi];
+			if (world_.Valid(pr.body)) world_.ApplyImpulse(pr.body, normalize(b.v) * 3.0f, b.p);
+			HurtProp(pr, 1.5f, b.p);
+			Emit(b.p, {0, 0}, 8, Vec3(2.6f, 1.8f, 1.0f), Vec3(0.7f, 0.3f, 0.1f), 0.3f, 0.9f, 0.1f, 0.35f, kTau, 14.0f,
+			     false);
+			return true;
+		}
+		for (auto& t : turrets_)
+		{
+			if (!t.alive || length(t.pos - b.p) >= 2.6f) continue;
+			t.alive = false;
+			Explode(t.pos, 1.1f, Vec3(2.6f, 0.9f, 0.6f), false);
+			EmitAudio(SFX_EXPLODE_SMALL, rng_.range(0.9f, 1.1f));
+			AddShockwave(t.pos, 0.5f);
+			return true;
+		}
+		// Popping a mine from a safe distance is the reward for noticing it
+		// parked next to something else worth killing.
+		for (auto& m : mines_)
+		{
+			if (!m.alive || length(m.p - b.p) >= 2.2f) continue;
+			DetonateMine(m);
+			return true;
+		}
+		for (auto& d : drones_)
+		{
+			if (!d.alive || length(d.p - b.p) >= 2.4f) continue;
+			d.hp -= 1.0f;
+			d.v += normalize(b.v) * 5.0f;
+			if (d.hp <= 0)
+			{
+				d.alive = false;
+				Explode(d.p, 1.3f, Vec3(2.6f, 0.8f, 0.5f), false);
+				EmitAudio(SFX_EXPLODE_SMALL, rng_.range(1.0f, 1.2f));
+			}
+			else
+			{
+				EmitAudio(SFX_SHIELD_HIT, 1.4f, 0.5f);
+				Emit(b.p, {0, 0}, 8, Vec3(3.0f, 1.2f, 0.6f), Vec3(0.8f, 0.2f, 0.1f), 0.3f, 0.9f, 0.1f, 0.35f, kTau,
+				     16.0f, false);
+			}
+			return true;
+		}
+		for (auto& w : wells_)
+		{
+			if (!w.alive || length(w.pos - b.p) >= 3.6f) continue;
+			w.hp -= 1.0f;
+			w.flare = 1.0f;
+			EmitAudio(SFX_REACTOR_HIT, 1.3f, 0.7f);
+			Emit(b.p, {0, 0}, 14, Vec3(2.0f, 1.6f, 3.0f), Vec3(0.4f, 0.2f, 0.9f), 0.35f, 1.2f, 0.15f, 0.5f, kTau,
+			     20.0f, false);
+			if (w.hp <= 0) KillWell(w);
+			return true;
+		}
+		if (spec_.reactorHits > 0 && !reactorDead_ && length(reactorPos_ - b.p) < 5.0f)
+		{
+			++reactorHits_;
+			turretStun_ = 6.0f;
+			EmitAudio(SFX_REACTOR_HIT, 1.0f + reactorHits_ * 0.05f);
+			Emit(b.p, {0, 0}, 30, Vec3(3.0f, 2.0f, 0.6f), Vec3(1.0f, 0.2f, 0.05f), 0.4f, 1.6f, 0.2f, 0.7f, kTau,
+			     26.0f, false);
+			shake_ = std::max(shake_, 0.5f);
+			if (reactorHits_ >= spec_.reactorHits)
+			{
+				reactorDead_ = true;
+				run_.reactorKilled = true;
+				// Breaking the factory buys you the rest of the planet in
+				// silence. No countdown - fuel is the only clock here.
+				turretStun_ = 1.0e9f;
+				meltdownVis_ = 1.0f;
+				Explode(reactorPos_, 2.4f, Vec3(3.0f, 1.2f, 0.3f), true);
+				Blast(reactorPos_, 22.0f, 30.0f, Vec3(2.8f, 1.2f, 0.3f));
+				AddShockwave(reactorPos_, 1.0f);
+				EmitAudio(SFX_EXPLODE_BIG);
+				flash_ = 1.0f;
+				flashCol_ = Vec3(1.0f, 0.45f, 0.15f);
+				Message("FACTORY DESTROYED - DEFENCES DEAD", 4.0f);
+			}
+			else
+			{
+				char buf[96];
+				std::snprintf(buf, sizeof(buf), "FACTORY %d/%d - DEFENCES OFFLINE", reactorHits_, spec_.reactorHits);
+				Message(buf, 2.0f);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	bool Game::HitEnemyBullet(Bullet& b)
+	{
+		// Turrets have no idea what is floating in front of them.
+		for (auto& m : mines_)
+		{
+			if (!m.alive || length(m.p - b.p) >= 2.2f) continue;
+			DetonateMine(m);
+			return true;
+		}
+		if (int pi = PropAt(b.p, 0.4f); pi >= 0)
+		{
+			HurtProp(props_[(size_t)pi], 1.2f, b.p);
+			return true;
+		}
+		const float rad = shieldLock_ > 0 ? SHIP_RADIUS + 0.5f : 3.2f;
+		if (length(b.p - shipPos_) >= rad || invuln_ > 0) return false;
+
+		Vec2 n = normalize(b.p - shipPos_);
+		const bool live = shieldLock_ <= 0.0f && shield_ > BULLET_SHIELD_COST + 1.0f;
+		if (live && dot(b.v, n) < 0.0f)
+		{
+			// A field deflects; it does not swallow. The shot comes back
+			// out still lethal, and can kill whatever fired it.
+			b.p = shipPos_ + n * (rad + 0.4f);
+			b.v = b.v - n * (2.0f * dot(b.v, n));
+			b.player = true;
+			b.hue = 0.45f;
+			b.life = std::max(b.life, 1.4f);
+			EmitAudio(SFX_SHIELD_HIT, rng_.range(1.25f, 1.55f), 0.85f);
+			Emit(b.p, n * 18.0f, 12, Vec3(0.9f, 2.6f, 3.6f), Vec3(0.2f, 0.5f, 1.0f), 0.3f, 0.9f, 0.1f, 0.35f, 1.3f,
+			     22.0f, false);
+			ShieldHit(BULLET_SHIELD_COST, b.p, false);
+			return false;
+		}
+		Emit(b.p, n * 14.0f, 10, Vec3(2.8f, 1.2f, 0.5f), Vec3(0.8f, 0.2f, 0.1f), 0.3f, 0.9f, 0.1f, 0.35f, 1.6f, 16.0f,
+		     false);
+		ShieldHit(BULLET_SHIELD_COST, b.p, false);
+		return true;
 	}
 
 	void Game::UpdateBullets(float dt)
@@ -1159,169 +1495,7 @@ namespace zp
 				dead = true;
 			}
 
-			if (!dead && b.player)
-			{
-				int pi = PropAt(b.p, 0.4f);
-				if (pi >= 0)
-				{
-					Prop& pr = props_[(size_t)pi];
-					if (world_.Valid(pr.body)) world_.ApplyImpulse(pr.body, normalize(b.v) * 3.0f, b.p);
-					HurtProp(pr, 1.5f, b.p);
-					Emit(b.p, {0, 0}, 8, Vec3(2.6f, 1.8f, 1.0f), Vec3(0.7f, 0.3f, 0.1f), 0.3f, 0.9f, 0.1f, 0.35f, kTau,
-					     14.0f, false);
-					dead = true;
-				}
-				if (!dead)
-					for (auto& t : turrets_)
-					{
-						if (!t.alive) continue;
-						if (length(t.pos - b.p) < 2.6f)
-						{
-							t.alive = false;
-							Explode(t.pos, 1.1f, Vec3(2.6f, 0.9f, 0.6f), false);
-							audio_->Play(SFX_EXPLODE_SMALL, rng_.range(0.9f, 1.1f));
-							AddShockwave(t.pos, 0.5f);
-							dead = true;
-							break;
-						}
-					}
-				// Popping a mine from a safe distance is the reward for noticing it
-				// parked next to something else worth killing.
-				if (!dead)
-					for (auto& m : mines_)
-					{
-						if (!m.alive) continue;
-						if (length(m.p - b.p) < 2.2f)
-						{
-							DetonateMine(m);
-							dead = true;
-							break;
-						}
-					}
-				if (!dead)
-					for (auto& d : drones_)
-					{
-						if (!d.alive) continue;
-						if (length(d.p - b.p) < 2.4f)
-						{
-							d.hp -= 1.0f;
-							d.v += normalize(b.v) * 5.0f;
-							dead = true;
-							if (d.hp <= 0)
-							{
-								d.alive = false;
-								Explode(d.p, 1.3f, Vec3(2.6f, 0.8f, 0.5f), false);
-								audio_->Play(SFX_EXPLODE_SMALL, rng_.range(1.0f, 1.2f));
-							}
-							else
-							{
-								audio_->Play(SFX_SHIELD_HIT, 1.4f, 0.5f);
-								Emit(b.p, {0, 0}, 8, Vec3(3.0f, 1.2f, 0.6f), Vec3(0.8f, 0.2f, 0.1f), 0.3f, 0.9f, 0.1f,
-								     0.35f, kTau, 16.0f, false);
-							}
-							break;
-						}
-					}
-				if (!dead)
-					for (auto& w : wells_)
-					{
-						if (!w.alive) continue;
-						if (length(w.pos - b.p) < 3.6f)
-						{
-							w.hp -= 1.0f;
-							w.flare = 1.0f;
-							dead = true;
-							audio_->Play(SFX_REACTOR_HIT, 1.3f, 0.7f);
-							Emit(b.p, {0, 0}, 14, Vec3(2.0f, 1.6f, 3.0f), Vec3(0.4f, 0.2f, 0.9f), 0.35f, 1.2f, 0.15f,
-							     0.5f, kTau, 20.0f, false);
-							if (w.hp <= 0) KillWell(w);
-							break;
-						}
-					}
-				if (!dead && spec_.reactorHits > 0 && !reactorDead_ && length(reactorPos_ - b.p) < 5.0f)
-				{
-					++reactorHits_;
-					turretStun_ = 6.0f;
-					dead = true;
-					audio_->Play(SFX_REACTOR_HIT, 1.0f + reactorHits_ * 0.05f);
-					Emit(b.p, {0, 0}, 30, Vec3(3.0f, 2.0f, 0.6f), Vec3(1.0f, 0.2f, 0.05f), 0.4f, 1.6f, 0.2f, 0.7f, kTau,
-					     26.0f, false);
-					shake_ = std::max(shake_, 0.5f);
-					if (reactorHits_ >= spec_.reactorHits)
-					{
-						reactorDead_ = true;
-						run_.reactorKilled = true;
-						// Breaking the factory buys you the rest of the planet in
-						// silence. No countdown - fuel is the only clock here.
-						turretStun_ = 1.0e9f;
-						meltdownVis_ = 1.0f;
-						Explode(reactorPos_, 2.4f, Vec3(3.0f, 1.2f, 0.3f), true);
-						Blast(reactorPos_, 22.0f, 30.0f, Vec3(2.8f, 1.2f, 0.3f));
-						AddShockwave(reactorPos_, 1.0f);
-						audio_->Play(SFX_EXPLODE_BIG);
-						flash_ = 1.0f;
-						flashCol_ = Vec3(1.0f, 0.45f, 0.15f);
-						Message("FACTORY DESTROYED - DEFENCES DEAD", 4.0f);
-					}
-					else
-					{
-						char buf[96];
-						std::snprintf(buf, sizeof(buf), "FACTORY %d/%d - DEFENCES OFFLINE", reactorHits_,
-						              spec_.reactorHits);
-						Message(buf, 2.0f);
-					}
-				}
-			}
-			else if (!dead)
-			{
-				// Turrets have no idea what is floating in front of them.
-				for (auto& m : mines_)
-				{
-					if (!m.alive) continue;
-					if (length(m.p - b.p) < 2.2f)
-					{
-						DetonateMine(m);
-						dead = true;
-						break;
-					}
-				}
-				if (!dead)
-				{
-					int pi = PropAt(b.p, 0.4f);
-					if (pi >= 0)
-					{
-						HurtProp(props_[(size_t)pi], 1.2f, b.p);
-						dead = true;
-					}
-				}
-				float rad = shieldLock_ > 0 ? SHIP_RADIUS + 0.5f : 3.2f;
-				if (!dead && length(b.p - shipPos_) < rad && invuln_ <= 0)
-				{
-					Vec2 n = normalize(b.p - shipPos_);
-					bool live = shieldLock_ <= 0.0f && shield_ > BULLET_SHIELD_COST + 1.0f;
-					if (live && dot(b.v, n) < 0.0f)
-					{
-						// A field deflects; it does not swallow. The shot comes back
-						// out still lethal, and can kill whatever fired it.
-						b.p = shipPos_ + n * (rad + 0.4f);
-						b.v = b.v - n * (2.0f * dot(b.v, n));
-						b.player = true;
-						b.hue = 0.45f;
-						b.life = std::max(b.life, 1.4f);
-						audio_->Play(SFX_SHIELD_HIT, rng_.range(1.25f, 1.55f), 0.85f);
-						Emit(b.p, n * 18.0f, 12, Vec3(0.9f, 2.6f, 3.6f), Vec3(0.2f, 0.5f, 1.0f), 0.3f, 0.9f, 0.1f,
-						     0.35f, 1.3f, 22.0f, false);
-						ShieldHit(BULLET_SHIELD_COST, b.p, false);
-					}
-					else
-					{
-						dead = true;
-						Emit(b.p, n * 14.0f, 10, Vec3(2.8f, 1.2f, 0.5f), Vec3(0.8f, 0.2f, 0.1f), 0.3f, 0.9f, 0.1f,
-						     0.35f, 1.6f, 16.0f, false);
-						ShieldHit(BULLET_SHIELD_COST, b.p, false);
-					}
-				}
-			}
+			if (!dead) dead = b.player ? HitPlayerBullet(b) : HitEnemyBullet(b);
 
 			if (dead)
 			{
@@ -1383,7 +1557,7 @@ namespace zp
 				b.player = false;
 				b.hue = 0.95f;
 				bullets_.push_back(b);
-				audio_->Play(SFX_ENEMY_SHOT, rng_.range(0.9f, 1.1f), saturatef(1.0f - d / 200.0f) * 0.9f);
+				EmitAudio(SFX_ENEMY_SHOT, rng_.range(0.9f, 1.1f), saturatef(1.0f - d / 200.0f) * 0.9f);
 				Emit(b.p, dir * 8.0f, 5, Vec3(3.0f, 0.8f, 1.2f), Vec3(0.6f, 0.05f, 0.2f), 0.3f, 0.8f, 0.06f, 0.18f,
 				     0.6f, 8.0f, false);
 			}
@@ -1403,7 +1577,7 @@ namespace zp
 			{
 				t.alive = false;
 				Explode(t.pos, 1.1f, Vec3(2.6f, 0.9f, 0.6f), false);
-				audio_->Play(SFX_EXPLODE_SMALL, rng_.range(0.85f, 1.0f));
+				EmitAudio(SFX_EXPLODE_SMALL, rng_.range(0.85f, 1.0f));
 			}
 		}
 		for (auto& d : drones_)
@@ -1419,7 +1593,7 @@ namespace zp
 			{
 				d.alive = false;
 				Explode(d.p, 1.2f, Vec3(2.6f, 0.7f, 0.5f), false);
-				audio_->Play(SFX_EXPLODE_SMALL, rng_.range(1.0f, 1.15f));
+				EmitAudio(SFX_EXPLODE_SMALL, rng_.range(1.0f, 1.15f));
 			}
 		}
 		for (auto& m : mines_)
@@ -1469,7 +1643,7 @@ namespace zp
 	void Game::DetonateMine(Mine& m)
 	{
 		m.alive = false;
-		audio_->Play(SFX_EXPLODE_SMALL, rng_.range(0.7f, 0.85f), 1.0f);
+		EmitAudio(SFX_EXPLODE_SMALL, rng_.range(0.7f, 0.85f), 1.0f);
 		const float s = spec_.mineStrength;
 		Blast(m.p, 7.0f + 6.5f * s, 14.0f + 22.0f * s, Vec3(2.6f, 1.3f, 0.3f));
 	}
@@ -1526,7 +1700,7 @@ namespace zp
 			if (m.fuse <= 0 && d < armAt)
 			{
 				m.fuse = fuseLen;
-				audio_->Play(SFX_TICK, 1.5f, saturatef(1.0f - d / 40.0f) * 0.8f);
+				EmitAudio(SFX_TICK, 1.5f, saturatef(1.0f - d / 40.0f) * 0.8f);
 			}
 			if (m.fuse > 0)
 			{
@@ -1535,7 +1709,7 @@ namespace zp
 				// Beep rate doubles over the fuse so the ear tracks the countdown.
 				float rate = lerpf(4.0f, 14.0f, 1.0f - saturatef(m.fuse / fuseLen));
 				if (floorf(before * rate) != floorf(m.fuse * rate))
-					audio_->Play(SFX_TICK, 1.7f + (1.0f - m.fuse) * 0.6f, saturatef(1.0f - d / 45.0f) * 0.55f);
+					EmitAudio(SFX_TICK, 1.7f + (1.0f - m.fuse) * 0.6f, saturatef(1.0f - d / 45.0f) * 0.55f);
 				if (m.fuse <= 0 || d < 2.8f) DetonateMine(m);
 			}
 		}
@@ -1621,7 +1795,7 @@ namespace zp
 			{
 				d.alive = false;
 				Explode(d.p, 1.3f, Vec3(2.6f, 0.8f, 0.5f), false);
-				audio_->Play(SFX_EXPLODE_SMALL, rng_.range(1.0f, 1.2f));
+				EmitAudio(SFX_EXPLODE_SMALL, rng_.range(1.0f, 1.2f));
 			}
 		}
 	}
@@ -1629,7 +1803,7 @@ namespace zp
 	void Game::KillWell(Well& w)
 	{
 		w.alive = false;
-		audio_->Play(SFX_EXPLODE_BIG, w.strength > 0 ? 1.15f : 0.95f);
+		EmitAudio(SFX_EXPLODE_BIG, w.strength > 0 ? 1.15f : 0.95f);
 		flash_ = std::max(flash_, 0.6f);
 		flashCol_ = w.strength > 0 ? Vec3(0.7f, 0.65f, 1.0f) : Vec3(0.6f, 1.0f, 1.0f);
 		// Collapsing the emitter dumps the whole field back out as one blast.
@@ -1744,7 +1918,7 @@ namespace zp
 
 		shield_ = std::max(0.0f, shield_ - cost);
 		shieldFlash_ = 1.0f;
-		audio_->Play(SFX_SHIELD_HIT, rng_.range(0.8f, 1.15f), saturatef(0.4f + cost / 60.0f));
+		EmitAudio(SFX_SHIELD_HIT, rng_.range(0.8f, 1.15f), saturatef(0.4f + cost / 60.0f));
 		Emit(at, {0, 0}, (int)clampf(cost * 0.5f, 6, 24), Vec3(0.7f, 2.2f, 3.2f), Vec3(0.1f, 0.35f, 0.9f), 0.35f, 1.3f,
 		     0.12f, 0.45f, kTau, 18.0f, false);
 
@@ -1755,7 +1929,7 @@ namespace zp
 			shieldLock_ = LOCKOUT;
 			flash_ = std::max(flash_, 0.45f);
 			flashCol_ = Vec3(0.5f, 0.8f, 1.2f);
-			audio_->Play(SFX_ALARM, 0.7f, 0.7f);
+			EmitAudio(SFX_ALARM, 0.7f, 0.7f);
 			Message("FIELD OFFLINE - RECHARGING", 1.6f);
 		}
 		else
@@ -1778,7 +1952,7 @@ namespace zp
 		AddShockwave(shipPos_, 1.0f);
 		flash_ = 0.8f;
 		flashCol_ = Vec3(0.7f, 0.85f, 1.0f);
-		audio_->Play(SFX_EXPLODE_BIG, 0.9f);
+		EmitAudio(SFX_EXPLODE_BIG, 0.9f);
 	}
 
 	void Game::AddShockwave(Vec2 world, float strength)

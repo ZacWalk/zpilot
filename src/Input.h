@@ -20,8 +20,8 @@ namespace zp
 
 	// key_input holds any code below 256. The pointer's buttons take two that no
 	// keyboard sends, so a click is held, pressed and tapped like any key.
-	constexpr char32_t kPointerFire = 0x01;
-	constexpr char32_t kPointerTractor = 0x02;
+	constexpr auto kPointerFire = static_cast<platform::key>(0x01);
+	constexpr auto kPointerTractor = static_cast<platform::key>(0x02);
 
 	// Each game key answers to every physical key bound to it: the arrows and WASD
 	// steer, Space and the left button fire. What is held and pressed is counted
@@ -36,9 +36,9 @@ namespace zp
 		bool Pressed(Key k) const;
 
 		// The code a script holds for a game key: its first binding.
-		static char32_t Code(Key k);
+		static platform::key Code(Key k);
 		// The game key a code drives, or KEY_COUNT.
-		static Key KeyFor(char32_t code);
+		static Key KeyFor(platform::key code);
 
 	private:
 		const ui::key_input* keys_;

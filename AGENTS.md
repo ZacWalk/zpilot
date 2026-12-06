@@ -11,30 +11,26 @@ it, the change is wrong unless the human explicitly says the model has moved.
 ## Build and verify
 
 ```powershell
-.\dd.ps1 build debug            # or release; `build` alone builds both
-.\dd.ps1 test --label headless  # the gate (--label zpilot runs the same tests)
-.\dd.ps1 clean --dry-run
+.\dd.ps1 debug             # or release; `build` alone builds both
+.\dd.ps1 test -L headless  # the gate (-L zpilot runs the same tests)
+.\dd.ps1 clean
 ```
 
 dd sets up the MSVC environment itself; do not try to source `vcvars` by hand.
-Build output lands in `build/release` and `build/debug`. dd's GUI targets are
-Windows-only, so Linux builds and tests through the CMake presets, into
-`build/linux-debug` and `build/linux-release`:
+Build output lands in `build/release` and `build/debug` on Windows, and
+`build/linux-debug` and `build/linux-release` on Linux:
 
 ```bash
 cmake --preset linux-debug && cmake --build --preset linux-debug
 ctest --preset linux-debug      # the same gate; linux-release for Release
 ```
 
-`dd.ps1` and `.dd/` are the [dd](https://github.com/ZacWalk/dd) driver, vendored
-unmodified with its hashes in [docs/dd-upstream.json](docs/dd-upstream.json);
-never edit them. Keep zpilot's dd configuration in `dd.psd1` and the libdesktop
-and libfiles pins in `CMakeLists.txt`. dd's own documentation covers its
-[CLI/MCP modes](https://github.com/ZacWalk/dd/blob/main/docs/mcp.md#two-modes)
-and [built-in commands](https://github.com/ZacWalk/dd/blob/main/docs/cli.md#commands).
+`dd.ps1` (Windows) and `./dd` (Linux/macOS) are thin local wrappers over
+`CMakePresets.json`. Keep the libdesktop and libfiles pins in
+`cmake/dd-dependencies.json`.
 
-**`.\dd.ps1 test --label headless` is the gate; run it after every change**, and
-`ctest --preset linux-debug` on Linux for a change that reaches it. It runs the
+**`.\dd.ps1 test -L headless` is the gate; run it after every change**, and
+`./dd test-debug` on Linux for a change that reaches it. It runs the
 unit checks — profiles, input and audio conversion, in
 [tests/smoke.cpp](tests/smoke.cpp) and [tests/input.cpp](tests/input.cpp) — and
 `zpilot.exe --capture-headless`, the deterministic fly-through of 1,701 frames
@@ -51,10 +47,12 @@ costs. It takes
 10–20 seconds a configuration on a desktop; a runner without a GPU is slower, so
 the check allows ten minutes before calling the run hung. The gate also runs
 `zpilot-agent`, libdesktop's smoke test of the game's agent session (`-mcp`,
-[libdesktop's docs/agent.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/agent.md)),
-and `zpilot_profile` ([tests/agent_profile.py](tests/agent_profile.py)): a
+[docs/mcp.md](docs/mcp.md) and [libdesktop's docs/mcp.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/mcp.md)),
+`zpilot_profile` ([tests/agent_profile.py](tests/agent_profile.py)): a
 `-profile:` naming no folder is refused, and a session given one flies a run to
-its results, saves it there and reads it back.
+its results, saves it there and reads it back, and `zpilot_mcp`
+([tests/test_mcp_session.py](tests/test_mcp_session.py)), which tests the game's
+MCP tools.
 `ctest --preset debug -L headless -V --no-tests=error` reruns it without
 rebuilding (`release`, `linux-debug`, `linux-release`). `-capture` is the
 visible variant; do not use it for unattended verification.
@@ -88,7 +86,7 @@ Three traps:
 
 ## What this project is
 
-A C++20 game for Windows and Linux, drawn in 2D in a 16-bit home computer's style, with
+A C++23 game for Windows, Linux and macOS, drawn in 2D in a 16-bit home computer's style, with
 **no assets of any kind**: when something looks flat or repetitive, write a
 better algorithm, do not add a file
 ([design §10](docs/design.md#10-everything-is-generated)).
@@ -114,14 +112,15 @@ supplies audio, which `Synth` renders on a thread of its own
 | `Renderer.*` | The 2D camera and drawing primitives over `render::draw_context`; the twelve-bit palette; PNG screenshots. |
 | `Font.*` | Stroke font as bars and quads, screen space and world space; the chrome lettering. |
 | `Input.*` | The game's keys, bound over the shell's `ui::key_input`. |
+| `Audio.h` | Pure value types (`SfxId`, `AudioEvent`, `AudioState`) for audio cues emitted by the simulation and drained by the host. |
 | `Synth.*` | Procedural audio rendered into libdesktop's audio stream. |
 | `Profile.*` | Save file in the roaming application data, `%APPDATA%\zpilot\profile.dat` or `~/.config/zpilot/profile.dat`, or in the folder `-profile:` names (`ProfileSwitch`); the capture keeps its own in `shots/`, and an agent's session without a profile saves nothing (`ReadOnly`). |
-| `Game.*` | Everything else: modes, flight, props, HUD, star map, and what an agent's `ui_state` says (`Describe`). `Step` simulates; `Draw` only draws. |
-| `Main.cpp` | The `ui::shell` application, `-profile:`, fullscreen, F12's screenshots in the working folder, and the deterministic capture. |
+| `Game.*` | Everything else: modes, flight, props, HUD, star map, and what an agent's `ui_state` says (`Describe`). `Step` simulates and emits audio events with no audio-engine dependency; `Draw` only draws. |
+| `Main.cpp` | The `ui::shell` application, draining `Game`'s audio events into `Synth`, `-profile:`, fullscreen, F12's screenshots in the working folder, and the deterministic capture. |
 
-Dependencies run one way: `Main` → `Game` and `Input`; `Game` → everything;
+Dependencies run one way: `Main` → `Game`, `Synth` and `Input`; `Game` → everything except `Synth`;
 `Geometry` → `Field` and `Renderer`; `Physics` and `Profile` → `Field`; `Font` →
-`Renderer`. Nothing calls back into `Game`.
+`Renderer`; `Synth` → `Audio` and `Common`. Nothing calls back into `Game`.
 
 ---
 
@@ -234,7 +233,7 @@ nothing overlaps. Lay new screen text out the same way, and look at it at
 
 Before saying you are done:
 
-1. `.\dd.ps1 test --label headless` passes, and `ctest --preset linux-debug` on
+1. `.\dd.ps1 test -L headless` passes, and `./dd test-debug` on
    Linux.
 2. Nothing you added is set but never read. Dead fields are this codebase's
    recurring fault — check.

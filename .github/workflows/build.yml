@@ -14,39 +14,25 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      # The vendored dd runtime locates Visual Studio, enters the MSVC
-      # environment and uses the CMake and Ninja that ship with it.
-      - name: Validate pinned dependency declarations
-        shell: pwsh
-        run: ./dd.ps1 dep install --non-interactive
-
-      - name: Check native toolchain
-        shell: pwsh
-        run: ./dd.ps1 doctor --non-interactive
-
       - name: Build and test Debug and Release
         shell: pwsh
-        run: ./dd.ps1 test --non-interactive
+        run: .\dd.ps1 test
 
-  # Linux through the CMake presets: dd's GUI targets are Windows-only. libdesktop's
-  # Linux backend builds SDL3, which drives X11, Wayland, PulseAudio, ALSA and PipeWire
-  # through these headers, sets text with Pango, fontconfig and FreeType, and links the
-  # system's libcurl, libjpeg-turbo and libmtp.
   linux:
     runs-on: ubuntu-24.04
 
     strategy:
       fail-fast: false
       matrix:
-        preset: [linux-debug, linux-release]
+        config: [debug, release]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -57,13 +43,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libgles-dev libdrm-dev \
             libgbm-dev libdecor-0-dev libdbus-1-dev libudev-dev \
-            libpulse-dev libasound2-dev libpipewire-0.3-dev libcurl4-openssl-dev libjpeg-turbo8-dev libmtp-dev
+            libpulse-dev libasound2-dev libpipewire-0.3-dev libcurl4-openssl-dev libjpeg-turbo8-dev
 
-      - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
-
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
-
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }} --no-tests=error
+      - name: Build and test ${{ matrix.config }}
+        run: ./dd test-${{ matrix.config }}

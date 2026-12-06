@@ -2,9 +2,9 @@
 
 [![Build](https://github.com/ZacWalk/zpilot/actions/workflows/build.yml/badge.svg)](https://github.com/ZacWalk/zpilot/actions/workflows/build.yml)
 
-A gravity-and-thrust cave flyer for Windows and Linux, in the spirit of Thrust
-and XPilot. You fly a rocket through tunnels bored into a planet that has been
-cut in half, hauling an orb on a chain that drapes, swings and whips.
+A gravity-and-thrust cave flyer for Windows, Linux and macOS, in the spirit of
+Thrust and XPilot. You fly a rocket through tunnels bored into a planet that has
+been cut in half, hauling an orb on a chain that drapes, swings and whips.
 
 ![zpilot gameplay: the ship, inside its shield, descending through a cavern cut into the planet, with the flight HUD](docs/screenshot.png)
 
@@ -53,25 +53,24 @@ keeps the progress and the window's settings in that folder instead.
 
 ## Building
 
-C++20 and Python 3.9+. On Windows it requires Visual Studio with the Desktop C++
-workload; the vendored [dd](https://github.com/ZacWalk/dd) runtime locates it and
-uses the CMake and Ninja that ship with it.
+C++23 and Python 3.9+. On Windows it requires Visual Studio with the Desktop C++
+workload; `dd.ps1` locates it and uses the CMake and Ninja that ship with it.
 
 ```powershell
-.\dd.ps1 build                  # both configurations
-.\dd.ps1 test --label headless  # the gate, in both; --label zpilot runs the same tests
-.\dd.ps1 run                    # build Release, then wait for the game to exit
+.\dd.ps1 build             # both configurations
+.\dd.ps1 test -L headless  # the gate, in both; -L zpilot runs the same tests
+.\dd.ps1 run               # build Release, then wait for the game to exit
 ```
 
-The executable is `zpilot.exe`, in `build\release` or `build\debug`. dd's GUI
-targets are Windows-only, so Linux - which needs GCC 13, CMake, Ninja,
-PowerShell 7 for the capture check and the development packages of
-libdesktop's Linux backend, which
-[.github/workflows/build.yml](.github/workflows/build.yml) installs - uses the
-CMake presets:
+The executable is `zpilot.exe`, in `build\release` or `build\debug`. Linux
+(GCC 13, CMake, Ninja, PowerShell 7 for the capture check and libdesktop's Linux
+dependencies, which [.github/workflows/build.yml](.github/workflows/build.yml)
+installs) and macOS (Xcode Command Line Tools, CMake and Ninja) build with
+`./dd` or CMake's presets (`linux-release`, `linux-debug`, `macos-release`,
+`macos-debug`):
 
 ```bash
-cmake --preset linux-release && cmake --build --preset linux-release
+cmake --preset linux-release && cmake --build --preset linux-release   # or macos-release
 ctest --preset linux-release      # the gate
 ./build/linux-release/zpilot      # play
 ```
@@ -83,18 +82,20 @@ window that never shows or takes the keyboard, on Linux SDL's offscreen video
 driver and dummy audio device. Each run keeps its shots in a fresh
 `build\<config>\captures\run-*\shots`; `-capture` is the visible variant. The
 gate also runs `zpilot-agent`, libdesktop's smoke test of the game's agent
-session, and `zpilot_profile`, which flies a session with `-profile:`.
+session, `zpilot_profile`, which flies a session with `-profile:`, and
+`zpilot_mcp`, which exercises the game's MCP flight tools.
 `ctest --preset debug -L headless -V --no-tests=error` reruns it
 without building (`release`, `linux-debug`, `linux-release`). Run directly, the
 GUI executable has to be piped or awaited, as the capture script does.
 
 `zpilot -mcp` serves the game's window to an agent - a test, or a model working
 for you - as every libdesktop application does
-([libdesktop's docs/agent.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/agent.md)):
+([docs/mcp.md](docs/mcp.md), [libdesktop's docs/mcp.md](https://github.com/ZacWalk/libdesktop/blob/main/docs/mcp.md)):
 out of sight and muted (<kbd>F3</kbd> unmutes) unless `-mcp-ui:visible` asks for
-the window, with `ui_state` describing the screen, the planet and the flight. A
-session starts from your progress but saves none of it, unless
-`-profile:<folder>` gives it a record of its own.
+the window, with tools to list planets, launch missions, step flight physics
+deterministically, and inspect cavern telemetry. A session starts from your
+progress but saves none of it, unless `-profile:<folder>` gives it a record of
+its own.
 
 The build rasterises `tools\generate_icon.py` - a rocket hull, engine flame and
 chained orb - into the game's icon: an ICO resource on Windows, and on Linux a
@@ -108,6 +109,7 @@ verifies it, and `--output tmp\icon-128.png --size 128` writes another size.
 
 - [docs/design.md](docs/design.md) — what the player is meant to believe is
   happening, and the invariants the code must not break
+- [docs/mcp.md](docs/mcp.md) — MCP server setup, permission tiers, and flight tools
 - [AGENTS.md](AGENTS.md) — the gate, the traps and the conventions, for
   contributors and coding agents
 

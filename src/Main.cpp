@@ -1,6 +1,7 @@
 // zpilot - entry point and deterministic capture driver. The game runs in a
 // libdesktop shell: one window, a fixed step, and a canvas it draws on.
 #include "Game.h"
+#include "Synth.h"
 
 #include <chrono>
 #include <cstdio>
@@ -9,9 +10,11 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <libdesktop/platform.h>
 #include <libdesktop/ui.h>
+#include <libdesktop/ui/agent.h>
 #include <libdesktop/ui/shell.h>
 
 using namespace zp;
@@ -147,7 +150,193 @@ namespace
 				profile_ = FullFolder(*folder);
 			}
 			if (!profile_.is_empty()) platform::use_settings_folder(profile_);
-			return serve_agent(command_line);
+			const bool console = serve_agent(command_line);
+			if (agent()) add_agent_tools(*agent());
+			return console;
+		}
+
+		core::mcp::server_info agent_info() override
+		{
+			return {.name = "zpilot",
+			        .version = "1.0.0",
+			        .instructions =
+			            "zpilot is a 60 Hz 2D gravity-and-thrust cave-flying game with 35 procedural planets, rigid "
+			            "body props, tethered orb extraction and reactor strikes. Use planet_list to see all 35 "
+			            "planets and records, planet_start to launch an unlocked planet (pausing ready to fly), "
+			            "fly_step to step physics deterministically for N frames with flight controls held (pausing "
+			            "between calls so the ship never crashes while thinking), fly_state to read ship/orb/factory/"
+			            "clearance/nearby hazard telemetry, game_control to pause/mute/restart/show manual, and "
+			            "screenshot (with -mcp-allow:capture) to see the cavern."};
+		}
+
+		std::vector<std::pair<std::string, std::string>> agent_help() override
+		{
+			return {
+				{"overview",
+			     "Flying zpilot over MCP:\n"
+			     "- planet_list lists all 35 planets (1..35) with archetype, gravity, unlock status and best score.\n"
+			     "- planet_start launches an unlocked planet (1..35) into Playing or Briefing (pause_after=true by "
+			     "default), or returns to the star map (screen='grid').\n"
+			     "- fly_step advances N fixed 60 Hz frames (1..300, default 10) holding any combination of left, right, "
+			     "thrust, retro, fire, tractor, shield and slow_mo, then pauses cleanly and returns full telemetry.\n"
+			     "- fly_state reads ship position/velocity/angle/wall_clearance, orb position/attached/delivered, "
+			     "factory position/hits, escape_y, live counts and nearby hazards/fuel/relics.\n"
+			     "- game_control sets pause, mute, manual, or restarts the current planet."},
+				{"controls",
+			     "Flight inputs for fly_step (or ui_input): left/right rotate (A/D), thrust drives forward (W), "
+			     "retro brakes (S), fire shoots (Space), tractor grapples the orb (E), shield overcharges (Q), "
+			     "slow_mo dilates time (F). Sessions stay muted unless unmuted via game_control or F3, and save no "
+			     "progress unless started with -profile:<folder>."},
+			};
+		}
+
+		void add_agent_tools(ui::agent_host& host)
+		{
+			const auto telemetry_result = [this]
+			{
+				core::json::writer json;
+				json.object();
+				auto text = ready_ ? game_.DescribeTelemetry(json) : std::string("Not initialised yet");
+				json.end_object();
+				return core::mcp::structured_result(std::move(text), json.str());
+			};
+
+			{
+				core::mcp::tool t;
+				t.name = "planet_list";
+				t.title = "List all 35 planets and progress";
+				t.description =
+					"Lists all 35 procedural planets (1..35) with name, archetype, gravity, unlock status, attempts "
+					"and best score.";
+				t.input_schema = R"json({"type":"object","additionalProperties":false})json";
+				t.annotations.read_only = true;
+				t.annotations.idempotent = true;
+				t.handler = [this](const core::mcp::call_ptr& call)
+				{
+					if (!ready_) return call->finish(core::mcp::tool_result::error("Game is not ready."));
+					core::json::writer json;
+					json.object();
+					auto text = game_.DescribePlanets(json);
+					json.end_object();
+					call->finish(core::mcp::structured_result(std::move(text), json.str()));
+				};
+				host.add(std::move(t), ui::agent_tier::read, true);
+			}
+
+			{
+				core::mcp::tool t;
+				t.name = "planet_start";
+				t.title = "Launch a planet or open the star map";
+				t.description =
+					"Launches an unlocked planet by 1-based number (1..35) into Playing (or Briefing when "
+					"briefing=true), paused by default (pause_after=true) for deterministic fly_step play. Pass "
+					"screen='grid' to return to the star map.";
+				t.input_schema =
+					R"json({"type":"object","properties":{"planet":{"type":"integer","minimum":1,"maximum":35,"description":"1-based planet number (1..35)"},"briefing":{"type":"boolean","description":"Show the briefing screen instead of starting flight immediately (default false)"},"pause_after":{"type":"boolean","description":"Pause after launching so the ship waits for fly_step (default true)"},"screen":{"type":"string","enum":["grid"],"description":"Pass 'grid' to return to the star map"}},"additionalProperties":false})json";
+				t.handler = [this, telemetry_result](const core::mcp::call_ptr& call)
+				{
+					if (!ready_) return call->finish(core::mcp::tool_result::error("Game is not ready."));
+					if (call->text("screen") == "grid")
+					{
+						game_.ReturnToGrid();
+						frame().invalidate();
+						return call->finish(telemetry_result());
+					}
+					const int planet = static_cast<int>(call->number("planet").value_or(1));
+					if (!game_.LaunchPlanet(planet - 1, call->flag("briefing", false), call->flag("pause_after", true)))
+					{
+						return call->finish(core::mcp::tool_result::error(std::format(
+							"Planet {} is locked or out of range: call planet_list to see unlocked planets.", planet)));
+					}
+					frame().invalidate();
+					call->finish(telemetry_result());
+				};
+				host.add(std::move(t), ui::agent_tier::write, true);
+			}
+
+			{
+				core::mcp::tool t;
+				t.name = "fly_state";
+				t.title = "Read flight and cavern telemetry";
+				t.description =
+					"Returns the current screen, planet, score, fuel, shield, objective, ship pose/velocity/wall "
+					"clearance, orb and factory coordinates, live hazard/pickup counts and nearby objects.";
+				t.input_schema = R"json({"type":"object","additionalProperties":false})json";
+				t.annotations.read_only = true;
+				t.handler = [telemetry_result](const core::mcp::call_ptr& call)
+				{
+					call->finish(telemetry_result());
+				};
+				host.add(std::move(t), ui::agent_tier::read, true);
+			}
+
+			{
+				core::mcp::tool t;
+				t.name = "fly_step";
+				t.title = "Step flight physics deterministically";
+				t.description =
+					"Advances the 60 Hz flight simulation by an exact number of frames (1..300, default 10) holding "
+					"the requested controls, then pauses cleanly (pause_after=true by default) and returns full "
+					"flight telemetry.";
+				t.input_schema =
+					R"json({"type":"object","properties":{"frames":{"type":"integer","minimum":1,"maximum":300,"description":"Number of 60 Hz frames to simulate (default 10)"},"left":{"type":"boolean","description":"Rotate counter-clockwise"},"right":{"type":"boolean","description":"Rotate clockwise"},"thrust":{"type":"boolean","description":"Fire main drive"},"retro":{"type":"boolean","description":"Fire retro thruster"},"fire":{"type":"boolean","description":"Fire cannon"},"tractor":{"type":"boolean","description":"Engage tractor beam"},"shield":{"type":"boolean","description":"Overcharge shield"},"slow_mo":{"type":"boolean","description":"Engage time dilation"},"pause_after":{"type":"boolean","description":"Pause after stepping so the ship waits for the next call (default true)"}},"additionalProperties":false})json";
+				t.handler = [this, telemetry_result](const core::mcp::call_ptr& call)
+				{
+					if (!ready_) return call->finish(core::mcp::tool_result::error("Game is not ready."));
+					const int frames = static_cast<int>(call->number("frames").value_or(10));
+					const std::pair<const char*, Key> bindings[] = {
+						{"left", KEY_LEFT}, {"right", KEY_RIGHT},     {"thrust", KEY_UP},     {"retro", KEY_DOWN},
+						{"fire", KEY_FIRE}, {"tractor", KEY_TRACTOR}, {"shield", KEY_SHIELD}, {"slow_mo", KEY_SLOW},
+					};
+					std::vector<platform::key> pressed;
+					for (const auto& [name, k] : bindings)
+					{
+						if (call->flag(name, false))
+						{
+							const auto code = Input::Code(k);
+							keys().down(code);
+							pressed.push_back(code);
+						}
+					}
+
+					game_.SetPaused(false);
+					for (int i = 0; i < frames && !game_.WantsQuit(); ++i)
+					{
+						Advance(1.0 / kStepsPerSecond);
+						keys().next_step();
+					}
+					for (const auto code : pressed) keys().up(code);
+					keys().next_step();
+					game_.SetPaused(call->flag("pause_after", true));
+					frame().invalidate();
+					call->finish(telemetry_result());
+				};
+				host.add(std::move(t), ui::agent_tier::write, true);
+			}
+
+			{
+				core::mcp::tool t;
+				t.name = "game_control";
+				t.title = "Pause, mute, manual or restart";
+				t.description =
+					"Controls non-flight mission actions: set pause, mute or manual (in-game help overlay), or "
+					"restart=true to restart the active planet.";
+				t.input_schema =
+					R"json({"type":"object","properties":{"pause":{"type":"boolean","description":"Pause or resume the mission"},"mute":{"type":"boolean","description":"Mute or unmute audio"},"manual":{"type":"boolean","description":"Show or hide the in-game flight manual"},"restart":{"type":"boolean","description":"Restart the current planet"}},"additionalProperties":false})json";
+				t.handler = [this, telemetry_result](const core::mcp::call_ptr& call)
+				{
+					if (!ready_) return call->finish(core::mcp::tool_result::error("Game is not ready."));
+					if (call->has("mute")) game_.SetMuted(call->flag("mute", true));
+					if (call->flag("restart", false))
+						game_.RestartPlanet(call->has("pause") ? call->flag("pause", true) : true);
+					else if (call->has("pause")) game_.SetPaused(call->flag("pause", false));
+					if (call->has("manual")) game_.SetManual(call->flag("manual", false));
+					FlushAudio();
+					frame().invalidate();
+					call->finish(telemetry_result());
+				};
+				host.add(std::move(t), ui::agent_tier::write, true);
+			}
 		}
 
 		int run_console_mode() override
@@ -197,7 +386,7 @@ namespace
 
 		ui::element_ptr make_content() override
 		{
-			return std::make_shared<ui::canvas_element>([this](render::draw_context& dc, const core::recti bounds)
+			return std::make_unique<ui::canvas_element>([this](render::draw_context& dc, const core::recti bounds)
 			{
 				if (!ready_)
 				{
@@ -222,16 +411,17 @@ namespace
 				quit(1);
 				return false;
 			}
-			// A window nobody sees is not heard either - the headless capture's, or
-			// an agent's session's out of sight, which F3 unmutes.
-			if (options().offscreen) synth_.SetMuted(true);
 			if (!synth_.Init()) core::log("zpilot", "audio unavailable, continuing silently");
-			if (!game_.Init(&synth_, &input_))
+			if (!game_.Init(&input_))
 			{
 				Fail("game initialisation failed");
 				quit(1);
 				return false;
 			}
+			// A window nobody sees is not heard either - the headless capture's, or
+			// an agent's session's out of sight, which F3 unmutes.
+			if (options().offscreen) game_.SetMuted(true);
+			FlushAudio();
 			SyncView();
 			ready_ = true;
 			return true;
@@ -244,27 +434,30 @@ namespace
 			if (capture_) Shoot(captureFrame_);
 		}
 
-		bool key(const char32_t key, const platform::key_state keys) override
+		bool key(const platform::key key, const platform::key_state keys) override
 		{
 			// Alt combinations belong to the native caption and system-menu path.
 			return !keys.alt && Input::KeyFor(key) != KEY_COUNT;
 		}
 
 		// The pointer's buttons are keys like any other: fire and tractor. A double click's second press is a press.
-		void on_pointer_down(const platform::pointer_event& e) override
+		bool on_event(const ui::frame_event& event) override
 		{
-			shell::on_pointer_down(e);
-			SetPointerKey(e.button, true);
-		}
-		void on_double_click(const platform::pointer_event& e) override
-		{
-			shell::on_double_click(e);
-			SetPointerKey(e.button, true);
-		}
-		void on_pointer_up(const platform::pointer_event& e) override
-		{
-			shell::on_pointer_up(e);
-			SetPointerKey(e.button, false);
+			return ui::dispatch_or(event, [this](const ui::frame_event& e) { return shell::on_event(e); },
+			                       [this](const ui::pointer_down_event& e)
+			{
+				shell::on_event(e);
+				SetPointerKey(e.button, true);
+			},
+			                       [this](const ui::double_click_event& e)
+			{
+				shell::on_event(e);
+				SetPointerKey(e.button, true);
+			}, [this](const ui::pointer_up_event& e)
+			{
+				shell::on_event(e);
+				SetPointerKey(e.button, false);
+			});
 		}
 
 		// Steps stand still while minimized, so the engine and the beam must not
@@ -304,7 +497,7 @@ namespace
 
 		// The offscreen window is shown so that it paints, but kept from the desktop by the application, and never
 		// focused or brought to the front.
-		bool OffscreenVerified() const { return !frame()->has_focus() && ui::is_hidden_from_desktop(frame()); }
+		bool OffscreenVerified() const { return !frame().has_focus() && ui::is_hidden_from_desktop(frame()); }
 
 		// The camera frames the shots' shape in a capture and the window's in play.
 		void SyncView()
@@ -314,14 +507,25 @@ namespace
 			else game_.SetView(bounds.width(), bounds.height());
 		}
 
+		void FlushAudio()
+		{
+			const AudioState& state = game_.Audio();
+			synth_.SetMuted(state.muted);
+			synth_.SetThrust(state.thrust);
+			synth_.SetTractor(state.tractor, state.tractorTension);
+			synth_.SetMusic(state.musicIntensity, state.musicSeed);
+			for (const AudioEvent& e : game_.TakeAudioEvents()) synth_.Play(e.id, e.pitch, e.gain, e.delay);
+		}
+
 		void Advance(const double seconds)
 		{
 			SyncView();
 			game_.Step(static_cast<float>(seconds));
+			FlushAudio();
 			if (game_.TakeFullscreenRequest())
 			{
 				fullscreen_ = !fullscreen_;
-				window()->full_screen(fullscreen_);
+				window().full_screen(fullscreen_);
 			}
 			if (game_.TakeScreenshotRequest())
 			{
@@ -339,13 +543,13 @@ namespace
 		// into a picture of its own.
 		bool SaveFrame(const std::filesystem::path& path, const core::sizei extent)
 		{
-			if (extent.cx < 1 || extent.cy < 1) return false;
+			if (!content() || extent.cx < 1 || extent.cy < 1) return false;
 			shooting_ = true;
-			const auto picture = ui::render_to_surface(content(), extent, core::color(0, 0, 0, 1));
+			const auto picture = ui::render_to_surface(*content(), extent, core::color(0, 0, 0, 1));
 			shooting_ = false;
 			// Drawing it laid the canvas out at the picture's size; the window's
 			// own layout comes back before it paints again.
-			frame()->layout();
+			frame().layout();
 			return picture && SavePng(*picture, path);
 		}
 
@@ -358,10 +562,10 @@ namespace
 		// The left button fires and the right holds the tractor; the others are not the game's.
 		void SetPointerKey(const platform::pointer_button button, const bool down)
 		{
-			const char32_t code = button == platform::pointer_button::left    ? kPointerFire
-			                      : button == platform::pointer_button::right ? kPointerTractor
-			                                                                  : 0;
-			if (code == 0) return;
+			const platform::key code = button == platform::pointer_button::left    ? kPointerFire
+			                           : button == platform::pointer_button::right ? kPointerTractor
+			                                                                       : platform::key::none;
+			if (code == platform::key::none) return;
 			if (down) keys().down(code);
 			else keys().up(code);
 		}
@@ -370,8 +574,9 @@ namespace
 		// as the system queues a keyboard's.
 		bool QueueTap(const Key key)
 		{
-			const char32_t code = Input::Code(key);
-			return code != 0 && ui::post_key(frame(), code, true) && ui::post_key(frame(), code, false);
+			const platform::key code = Input::Code(key);
+			return code != platform::key::none && ui::post_key(frame(), code, true) &&
+			       ui::post_key(frame(), code, false);
 		}
 
 		bool PrepareCaptureProfile()
@@ -419,7 +624,8 @@ namespace
 		// on the same frames however long the drawing takes.
 		int RunCapture()
 		{
-			synth_.SetMuted(true);
+			game_.SetMuted(true);
+			FlushAudio();
 			if (hiddenCapture_) platform::write_stdout("capture: hidden window verified\n");
 			const int rendered = run_steps(kCaptureFrames, [this](const int frame)
 			{
@@ -547,6 +753,5 @@ namespace
 
 int main(int argc, char** argv)
 {
-	core::set_app_name("zpilot");
-	return platform::run(std::make_shared<Application>(), argc, argv);
+	return ui::run<Application>("zpilot", argc, argv);
 }

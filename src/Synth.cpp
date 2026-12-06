@@ -131,7 +131,7 @@ namespace zp
 
 	void Synth::Play(SfxId id, float pitch, float gain, float delay)
 	{
-		std::lock_guard<std::mutex> lock(queueLock_);
+		std::scoped_lock lock(queueLock_);
 		if (queue_.size() < 128) queue_.push_back({id, pitch, gain, delay});
 	}
 
@@ -681,7 +681,7 @@ namespace zp
 		const float blockSeconds = frames / sr;
 
 		{
-			std::lock_guard<std::mutex> lock(queueLock_);
+			std::scoped_lock lock(queueLock_);
 			for (auto& p : queue_)
 			{
 				if (p.delay <= 0.0f) Trigger(p.id, p.pitch, p.gain);

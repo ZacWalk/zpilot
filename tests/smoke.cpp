@@ -15,6 +15,7 @@ namespace fs = std::filesystem;
 
 static int checks = 0;
 int RunInputChecks();
+int RunSimulationChecks();
 
 static void Check(bool condition, const char* message)
 {
@@ -152,6 +153,14 @@ int main()
 		Check(Read(legacyFile) == original, "a failed new save must not change the legacy file");
 
 		checks += RunInputChecks();
+
+		const auto simFolder = root / "simulation";
+		zp::Profile::UseFolder(core::folder_path(simFolder.string()));
+		zp::Profile::ReadOnly(true);
+		checks += RunSimulationChecks();
+		zp::Profile::ReadOnly(false);
+		zp::Profile::UseFolder({});
+
 		Check(zp::AudioSampleToPcm16(-2.0f) == -32767, "PCM clips negative samples");
 		Check(zp::AudioSampleToPcm16(-1.0f) == -32767, "PCM preserves negative full scale");
 		Check(zp::AudioSampleToPcm16(0.5f) == 16384, "PCM rounds positive samples");
