@@ -53,8 +53,9 @@ keeps the progress and the window's settings in that folder instead.
 
 ## Building
 
-C++23 and Python 3.9+. On Windows it requires Visual Studio with the Desktop C++
-workload; `dd.ps1` locates it and uses the CMake and Ninja that ship with it.
+C++23, Python 3.9+ and, for the capture check, PowerShell 7. On Windows it
+requires Visual Studio with the Desktop C++ workload; `dd.ps1` locates it and
+uses the CMake and Ninja that ship with it.
 
 ```powershell
 .\dd.ps1 build             # both configurations
@@ -63,11 +64,10 @@ workload; `dd.ps1` locates it and uses the CMake and Ninja that ship with it.
 ```
 
 The executable is `zpilot.exe`, in `build\release` or `build\debug`. Linux
-(GCC 13, CMake, Ninja, PowerShell 7 for the capture check and libdesktop's Linux
-dependencies, which [.github/workflows/build.yml](.github/workflows/build.yml)
-installs) and macOS (Xcode Command Line Tools, CMake and Ninja) build with
-`./dd` or CMake's presets (`linux-release`, `linux-debug`, `macos-release`,
-`macos-debug`):
+(GCC 13, CMake, Ninja and libdesktop's Linux dependencies, which
+[.github/workflows/build.yml](.github/workflows/build.yml) installs) and macOS
+(Xcode Command Line Tools, CMake and Ninja) build with `./dd` or CMake's presets
+(`linux-release`, `linux-debug`, `macos-release`, `macos-debug`):
 
 ```bash
 cmake --preset linux-release && cmake --build --preset linux-release   # or macos-release
@@ -81,7 +81,8 @@ planet, and a save file and settings kept apart from the player's - in a native
 window that never shows or takes the keyboard, on Linux SDL's offscreen video
 driver and dummy audio device. Each run keeps its shots in a fresh
 `build\<config>\captures\run-*\shots`; `-capture` is the visible variant. The
-gate also runs `zpilot-agent`, libdesktop's smoke test of the game's agent
+gate also runs `zpilot_icon`, the icon generator's `--check` on the icon the
+build made, `zpilot-agent`, libdesktop's smoke test of the game's agent
 session, `zpilot_profile`, which flies a session with `-profile:`, and
 `zpilot_mcp`, which exercises the game's MCP flight tools.
 `ctest --preset debug -L headless -V --no-tests=error` reruns it
