@@ -1,6 +1,10 @@
-# zpilot MCP server
+# zpilot's agent mode
 
-zpilot exposes a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio via libdesktop's shared agent host (see [libdesktop's MCP reference](../../libdesktop/docs/mcp.md)). An agent can inspect all 35 procedural planets, launch missions directly, fly deterministic 60 Hz steps with full ship/orb/factory/cavern telemetry, toggle pause/mute/manual/restart, and capture cavern screenshots — all headlessly without touching the player's saved profile unless `-profile:<folder>` is passed.
+zpilot serves libdesktop's agent session, the [Model Context Protocol](https://modelcontextprotocol.io) over standard
+input and output ([libdesktop's agent mode](../../libdesktop/docs/mcp.md)). An agent can list the 35 planets, launch
+one, fly it a fixed number of 60 Hz steps at a time with the controls it names held, read the flight's telemetry, set
+pause, mute and the flight manual, restart a planet and take screenshots, all out of sight. The player's record is
+read and never written, unless `-profile:<folder>` gives the session a record of its own.
 
 ## Configuration
 
@@ -31,35 +35,55 @@ zpilot exposes a [Model Context Protocol](https://modelcontextprotocol.io) serve
 }
 ```
 
-Pass `-profile:<folder>` to save and restore pilot progress in an isolated folder during a session; without it the player's profile is read-only and never modified. To see the live window on screen, add `-mcp-ui:visible`.
+`-profile:<folder>` keeps the session's record, `profile.dat`, and libdesktop's settings in that folder, so a later
+session given the same folder carries on from it; without it the session reads the player's record and never writes
+it. Add `-mcp-ui:visible` to see the window on the desktop; libdesktop lists the switches under
+[Starting a session](../../libdesktop/docs/mcp.md#starting-a-session).
 
 ## Permission tiers
 
-| Flag | Unlocks |
+| Switch | Unlocks |
 | --- | --- |
-| *(default: read)* | Read-only generic tools (`help`, `status`, `window`, `ui_state`, `ui_controls`, `command_list`, `wait_until_idle`, `diagnostics`, `coverage`, `log_read`) plus `planet_list` and `fly_state` |
-| `-mcp-allow:write` | `ui_act`, `ui_input`, `planet_start`, `fly_step`, `game_control` |
+| *(default: read)* | libdesktop's read tools (`help`, `status`, `list_windows`, `snapshot`, `wait_until_idle`, `job_wait`, `job_cancel`, `diagnostics`, `log_read`), `planet_list` and `fly_state` |
+| `-mcp-allow:write` | libdesktop's write tools (`act`, `press`, `set_text`, `run_command`, `keys`, `type_text`, `resize_window`, `window_command`), `planet_start`, `fly_step` and `game_control` |
 | `-mcp-allow:capture` | `screenshot` |
 
-Sessions run muted by default until unmuted via `game_control` or `F3`.
+[libdesktop's agent mode](../../libdesktop/docs/mcp.md#what-a-session-may-do) says what each tier allows.
+
+A session out of sight starts muted, as the headless capture does; `game_control` with `"mute": false`, or F3,
+unmutes it. A session with `-mcp-ui:visible` is not muted.
+
+The window holds one view, `field`, whose only control is the cavern's canvas: `snapshot` shows it as one node,
+`cavern` (an image), whose value is the screen's description - the planet, and on the star map its record, in flight
+the score, fuel, field and objective. `keys` reaches the game through that canvas, as the player's keys do.
 
 ## Application tools
 
-In addition to libdesktop's generic window and diagnostic tools (documented in [libdesktop/docs/mcp.md](../../libdesktop/docs/mcp.md)), zpilot registers:
+Beside libdesktop's tools ([the tools](../../libdesktop/docs/mcp.md#the-tools)), zpilot registers these, each answering
+as text and JSON: `planet_list` with the planets, the others with the flight's telemetry. Until the game has started,
+`fly_state` answers "Not initialised yet" and the others fail with "Game is not ready."
 
 | Tool | Tier | Purpose |
 | --- | --- | --- |
-| `planet_list` | `read` | List all 35 procedural planets (`1..35`) with name, archetype, gravity, unlock status, attempts, and best score. |
-| `planet_start` | `write` | Launch an unlocked planet (`planet: 1..35`, optional `briefing`, `pause_after` default `true`), or pass `screen: "grid"` to return to the star map. |
-| `fly_state` | `read` | Read full mission telemetry: screen, score, fuel, shield, objective, ship pose/velocity/angle/wall clearance, orb position/attachment, factory hits, `escape_y`, live entity counts, and up to 12 nearest hazards/pickups (`nearby`). |
-| `fly_step` | `write` | Step the 60 Hz physics simulation deterministically for `frames` (`1..300`, default `10`) with any combination of `left`, `right`, `thrust`, `retro`, `fire`, `tractor`, `shield`, and `slow_mo` held, then pause (`pause_after: true` by default) and return full telemetry. |
-| `game_control` | `write` | Toggle or set `pause`, `mute`, `manual` (in-game flight manual), or `restart: true` to restart the current planet. |
+| `planet_list` | read | The 35 planets (1 to 35), each with its name, archetype, gravity, whether it is unlocked, whether it has been attempted, its attempts and its best score; with the planet selected on the star map and the count unlocked. |
+| `planet_start` | write | Launches an unlocked planet (`planet`, 1 to 35, default 1) into flight, or into its briefing with `"briefing": true`, paused unless `"pause_after": false`; or, given `"screen": "grid"`, returns to the star map. A paused briefing stays on screen. A locked planet fails, naming `planet_list`. |
+| `fly_state` | read | The screen's description, and in a briefing, in flight or as the ship is lost: the ship (position, velocity, speed, `angle_deg`, `wall_clearance`, `dilation`, `tractor`, and `shield`, the overcharge), the orb (position, `attached`, `delivered`), the factory (position, `destroyed`, `hits`, `hits_needed`), `escape_y`, the counts of turrets, mines, drones, fuel cells and relics left, and `nearby`: up to 12 of them within 80 of the ship, nearest first. |
+| `fly_step` | write | Holds the controls named (`left`, `right`, `thrust`, `retro`, `fire`, `tractor`, `shield`, `slow_mo`) for `frames` 60 Hz steps (1 to 300, default 10), lets them go, pauses unless `"pause_after": false`, and answers as `fly_state` does. Within each step the flight moves in fixed 1/120 s steps. |
+| `game_control` | write | Sets `pause`, `mute` or `manual` (the flight manual, shown only over a mission); `"restart": true` restarts the planet from its briefing, flight, loss or results, paused unless `"pause": false`. |
+
+In the telemetry, `field` is the shield's strength in percent, and `paused` and `manual` say whether the game is
+paused and the manual open. On the results screen it holds `score`, `completed` and `save_failed`. A session without
+`-profile:<folder>` keeps its runs in memory alone, so it never reports a failed save.
 
 ## Example workflows
 
-1. **Inspect planets and launch a mission**: call `planet_list` to see unlocked planets and archetypes, then call `planet_start` with `{"planet": 1}` to enter planet 1 paused at the cavern mouth.
-2. **Closed-loop autonomous flight**: call `fly_step` with `{"frames": 15, "thrust": true, "left": true}` to fire the drive and rotate for 0.25 s, inspect the returned `ship.wall_clearance`, `orb`, `factory`, and `nearby` hazards, then plan the next step without drifting while thinking.
-3. **Visual and manual verification**: call `game_control` with `{"manual": true}` and `screenshot` (with `-mcp-allow:capture`) to verify the in-game flight manual overlay and HUD.
+1. **Inspect the planets and launch one**: call `planet_list` to see which planets are unlocked and their archetypes,
+   then `planet_start` with `{"planet": 1}` to enter planet 1, paused.
+2. **Fly in a closed loop**: call `fly_step` with `{"frames": 15, "thrust": true, "left": true}` to fire the drive and
+   turn for 0.25 s, read the answer's `ship.wall_clearance`, `orb`, `factory` and `nearby`, and plan the next step;
+   the ship waits, paused, between calls.
+3. **Check the manual and the HUD by eye**: call `game_control` with `{"manual": true}`, then `screenshot` (with
+   `-mcp-allow:capture`).
 
 ## Testing
 
@@ -67,6 +91,11 @@ In addition to libdesktop's generic window and diagnostic tools (documented in [
 .\dd.ps1 test -L headless
 ```
 
-- `zpilot-agent` — libdesktop's shared smoke test.
-- `zpilot_profile` ([tests/agent_profile.py](../tests/agent_profile.py)) — verifies `-profile:<folder>` isolation and persistence.
-- `zpilot_mcp` ([tests/test_mcp_session.py](../tests/test_mcp_session.py)) — exercises `help`, `planet_list`, `planet_start`, `fly_state`, `fly_step`, `game_control`, locked-planet errors, and `screenshot`.
+- `zpilot-agent`: libdesktop's smoke test of an application's session, run against zpilot
+  ([Tests](../../libdesktop/docs/mcp.md#tests)).
+- `zpilot_profile` ([tests/agent_profile.py](../tests/agent_profile.py)): `-profile:` naming no folder is refused,
+  and a session given a folder keeps its record there, which the next session reads back, while the player's record
+  is never touched.
+- `zpilot_mcp` ([tests/test_mcp_session.py](../tests/test_mcp_session.py)): the server's instructions and its tools,
+  `help`, `planet_list`, `planet_start`, `fly_state`, `fly_step`, `game_control`, `screenshot`, the return to the star
+  map and a locked planet's error.

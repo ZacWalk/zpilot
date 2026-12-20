@@ -130,9 +130,9 @@ function Measure-Frame([string] $path) {
     }
 }
 
-# kShots in src/Main.cpp is the list of frames; read it rather than repeat it.
-$main = Join-Path $PSScriptRoot '..' 'src' 'Main.cpp'
-$expected = @(Select-String -Path $main -Pattern 'L"shots/([^"]+)\.png"' -AllMatches |
+# kShots in src/app.c is the list of frames; read it rather than repeat it.
+$main = Join-Path $PSScriptRoot '..' 'src' 'app.c'
+$expected = @(Select-String -Path $main -Pattern '"shots/([^"]+)\.png"' -AllMatches |
     ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value })
 if ($expected.Count -eq 0) {
     Write-Host "FAIL  no shots found in $main"
@@ -144,16 +144,17 @@ $null = New-Item -ItemType Directory -Path $run -ErrorAction Stop
 $shots = Join-Path $run 'shots'
 
 # The third act ends a run, so the capture writes a save file: its own, beside
-# the shots. The player's log must come through untouched: Profile.cpp keeps it in
-# the roaming application data, %APPDATA% on Windows and the XDG configuration folder elsewhere.
+# the shots. The player's log must come through untouched: profile.c keeps it in
+# the roaming application data, %APPDATA% on Windows, ~/Library/Preferences on macOS and the XDG configuration folder
+# on Linux.
 # -profile keeps the capture's settings - its renderer's crash guard among them - in
 # the run as well, and the player's settings, in the local application data, must
 # come through untouched too.
 $runProfile = Join-Path $shots 'profile.dat'
-$roaming = if ($IsWindows) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else {
+$roaming = if ($IsWindows) { $env:APPDATA } elseif ($IsMacOS) { Join-Path $HOME 'Library/Preferences' } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else {
     Join-Path $HOME '.config'
 }
-$local = if ($IsWindows) { $env:LOCALAPPDATA } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else {
+$local = if ($IsWindows) { $env:LOCALAPPDATA } elseif ($IsMacOS) { Join-Path $HOME 'Library/Application Support' } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else {
     Join-Path $HOME '.local' 'share'
 }
 $playerFiles = @(
@@ -198,7 +199,7 @@ if ($errors) { [Console]::Error.WriteLine($errors) }
 $exitCode = $p.ExitCode
 $p.Dispose()
 # From 100 up, the exit code names the first shot that caught the wrong screen
-# or planet (kWrongShotExit in src/Main.cpp) - a key the script pressed did not land.
+# or planet (ZP_WRONG_SHOT_EXIT in src/app.c) - a key the script pressed did not land.
 $wrong = $exitCode - 100
 if ($wrong -ge 0 -and $wrong -lt $expected.Count) {
     Write-Host "FAIL  $($expected[$wrong]) is not on the screen or planet kShots names for it ($shots)"
