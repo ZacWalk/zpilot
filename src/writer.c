@@ -289,7 +289,7 @@ bool zp_writer_record(zp_writer* w, const zp_attempt* attempt, uint64_t generati
 	memset(&job, 0, sizeof job);
 	job.attempt = *attempt;
 	job.generation = generation;
-	return sys_queue_post(&w->queue, record_job, w, dd_view_u8_make((const uint8_t*)&job, sizeof job), NULL) == DD_OK;
+	return sys_queue_post(&w->queue, record_job, w, dd_view_u8_make((const uint8_t*)&job, sizeof job)) == DD_OK;
 }
 
 bool zp_writer_shot(zp_writer* w, zp_picture* picture, uint64_t generation)
@@ -305,8 +305,8 @@ bool zp_writer_shot(zp_writer* w, zp_picture* picture, uint64_t generation)
 			memset(&job, 0, sizeof job);
 			job.picture = picture;
 			job.generation = generation;
-			if (sys_queue_post(&w->queue, shot_job, w, dd_view_u8_make((const uint8_t*)&job, sizeof job),
-			                   shot_discard) == DD_OK)
+			if (sys_queue_post_owned(&w->queue, shot_job, w, dd_view_u8_make((const uint8_t*)&job, sizeof job),
+			                         shot_discard) == DD_OK)
 			{
 				return true;
 			}
