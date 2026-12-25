@@ -747,6 +747,91 @@ static bool make_rooms(zp_field* f, dd_arena* arena, const zp_level_spec* spec, 
 
 /* ---- Blueprint ------------------------------------------------------------------------------------------------------ */
 
+enum
+{
+	kMineTurns = 12 /* the spots tried each way round a well's keep-out, after the one straight out from its centre */
+};
+
+static const float kMineClearance = 4.5f; /* the rock standoff a mine is placed with */
+static const float kMineBody = 1.4f;      /* the radius a mine collides with the rock at */
+static const float kMineSpacing = 9.0f;   /* the least distance between two mines */
+static const float kWellKeepOut = 0.45f;  /* of a well's radius: no mine starts nearer its centre */
+
+/* Where a mine may sit once the wells are placed: in the map, clear of the start, with its body clear of rock,
+   outside every well's keep-out, and apart from every other mine (index skip is the mine itself). */
+static bool mine_spot_ok(const zp_field* f, zp_vec2 p, size_t skip, float safe_from_start)
+{
+	if (p.x < f->min.x + 8.0f || p.x > f->max.x - 8.0f || p.y < f->min.y + 8.0f || p.y > f->max.y - 8.0f)
+	{
+		return false;
+	}
+	if (zp_length2(zp_sub2(p, f->start_pos)) < safe_from_start || zp_field_sample(f, p) >= -kMineBody)
+	{
+		return false;
+	}
+	const zp_well_site* wells = f->wells.p;
+	for (size_t w = 0; w < f->wells.len; ++w)
+	{
+		if (zp_length2(zp_sub2(p, wells[w].pos)) < wells[w].radius * kWellKeepOut - 1e-3f)
+		{
+			return false;
+		}
+	}
+	const zp_vec2* mines = f->mine_pos.p;
+	for (size_t q = 0; q < f->mine_pos.len; ++q)
+	{
+		if (q != skip && zp_length2(zp_sub2(mines[q], p)) < kMineSpacing)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/* A mine a well's keep-out swallowed goes to the edge of it: straight out from the well's centre where that spot is
+   good, else the nearest good spot round the edge, each way in turn. Where none is good the mine is not placed, rather
+   than left on another mine, in rock, or in a well. No random draws, so what is generated after is unchanged. */
+static void settle_mines_off_wells(zp_field* f, float safe_from_start)
+{
+	zp_vec2* mines = f->mine_pos.p;
+	const zp_well_site* wells = f->wells.p;
+	size_t m = 0;
+	while (m < f->mine_pos.len)
+	{
+		bool placed = true;
+		for (size_t w = 0; w < f->wells.len; ++w)
+		{
+			const float keep = wells[w].radius * kWellKeepOut;
+			const zp_vec2 d = zp_sub2(mines[m], wells[w].pos);
+			const float len = zp_length2(d);
+			if (len >= keep)
+			{
+				continue;
+			}
+			const zp_vec2 out = len > 1e-3f ? zp_mul2(d, 1.0f / len) : zp_v2(0.0f, 1.0f);
+			placed = false;
+			for (int32_t k = 0; k < 2 * kMineTurns && !placed; ++k)
+			{
+				const float turn = (float)((k + 1) / 2) * (ZP_PI / (float)kMineTurns) * ((k & 1) ? 1.0f : -1.0f);
+				const zp_vec2 p = zp_add2(wells[w].pos, zp_mul2(zp_rotate2(out, turn), keep));
+				if (mine_spot_ok(f, p, m, safe_from_start))
+				{
+					mines[m] = p;
+					placed = true;
+				}
+			}
+			break; /* a good spot is outside every well, so one move is all a mine takes */
+		}
+		if (placed)
+		{
+			++m;
+			continue;
+		}
+		memmove(&mines[m], &mines[m + 1], (f->mine_pos.len - m - 1) * sizeof *mines);
+		--f->mine_pos.len;
+	}
+}
+
 static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* spec, zp_rng* rng)
 {
 	f->fuel_pos.len = 0;
@@ -866,7 +951,7 @@ static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* sp
 		{
 			size_t idx = (size_t)zp_rng_range_i(rng, 1, (int32_t)path_len - 1);
 			zp_vec2 p;
-			if (!find_open(f, rng, path[idx], 26.0f, 4.5f, &p))
+			if (!find_open(f, rng, path[idx], 26.0f, kMineClearance, &p))
 			{
 				continue;
 			}
@@ -878,7 +963,7 @@ static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* sp
 			zp_vec2* mines = f->mine_pos.p;
 			for (size_t q = 0; q < f->mine_pos.len; ++q)
 			{
-				if (zp_length2(zp_sub2(mines[q], p)) < 9.0f)
+				if (zp_length2(zp_sub2(mines[q], p)) < kMineSpacing)
 				{
 					crowded = true;
 				}
@@ -949,20 +1034,7 @@ static bool make_blueprint(zp_field* f, dd_arena* arena, const zp_level_spec* sp
 		}
 	}
 
-	zp_vec2* mines = f->mine_pos.p;
-	zp_well_site* wells = f->wells.p;
-	for (size_t m = 0; m < f->mine_pos.len; ++m)
-	{
-		for (size_t w = 0; w < f->wells.len; ++w)
-		{
-			zp_vec2 d = zp_sub2(mines[m], wells[w].pos);
-			float len = zp_length2(d);
-			if (len < wells[w].radius * 0.45f && len > 1e-3f)
-			{
-				mines[m] = zp_add2(wells[w].pos, zp_mul2(d, wells[w].radius * 0.45f / len));
-			}
-		}
-	}
+	settle_mines_off_wells(f, safe_from_start);
 	return true;
 }
 

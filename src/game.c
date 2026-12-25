@@ -225,6 +225,7 @@ static bool start_planet(zp_game* g, int32_t index)
 	dd_arena_restore(&g->level, g->level_mark);
 	g->level_ready = false;
 	g->rng = zp_rng_make(kLandingSeed);
+	g->sim_time = 0.0f;
 	memset(&g->field, 0, sizeof g->field);
 	const dd_arena_mark scratch = dd_arena_save(&g->scratch);
 	const bool built = zp_field_generate(&g->field, &g->spec, &g->level, &g->scratch) &&
@@ -1440,11 +1441,12 @@ static void shield_hit(zp_game* g, float cost, zp_vec2 at, bool hard);
 
 static void simulate(zp_game* g, float dt)
 {
+	g->sim_time += dt;
 	g->invuln = zp_maxf(0.0f, g->invuln - dt);
 	g->turret_stun = zp_maxf(0.0f, g->turret_stun - dt);
 	g->shield_flash = zp_maxf(0.0f, g->shield_flash - dt * 3.0f);
-	/* A failing reactor drags the fields with it. */
-	g->well_boost = 1.0f + g->meltdown_vis * (0.55f + 0.45f * sinf(g->time * 2.3f));
+	/* A failing reactor drags the fields with it, on the flight's clock: g->time runs on through pauses and menus. */
+	g->well_boost = 1.0f + g->meltdown_vis * (0.55f + 0.45f * sinf(g->sim_time * 2.3f));
 	for (size_t i = 0; i < g->wells.len; ++i)
 	{
 		zp_well* w = well_at(g, i);

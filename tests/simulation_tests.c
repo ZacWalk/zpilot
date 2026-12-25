@@ -639,6 +639,75 @@ static void live_score_does_not_credit_a_tethered_orb(dd_test* t)
 	sim_close();
 }
 
+/* The flight's clock, which a failing reactor's pull on the wells follows, stands still through a pause: the same
+   flight replays the same however long it was paused. */
+static void pause_holds_the_flight_clock(dd_test* t)
+{
+	if (!sim_open(t, "pause_clock"))
+	{
+		return;
+	}
+	if (fly(t))
+	{
+		step();
+		const float flown = game.sim_time;
+		zp_game_set_paused(&game, true);
+		for (int32_t i = 0; i < 90; ++i)
+		{
+			step();
+		}
+		DD_EXPECT(t, game.sim_time == flown);
+		zp_game_set_paused(&game, false);
+		for (int32_t i = 0; i < 4; ++i)
+		{
+			step();
+		}
+		DD_EXPECT(t, game.sim_time > flown);
+	}
+	sim_close();
+}
+/* Every planet's mines start apart, their bodies clear of rock, and outside every well's
+   keep-out: moving a mine off a well's centre never puts it on another mine or in rock. */
+static void mines_start_apart_open_and_out_of_wells(dd_test* t)
+{
+	dd_arena level, scratch;
+	dd_arena_init_growable(&level, t->alloc, (size_t)16 << 20);
+	dd_arena_init_growable(&scratch, t->alloc, (size_t)16 << 20);
+	for (int32_t index = 0; index < ZP_PLANET_COUNT; ++index)
+	{
+		const zp_level_spec spec = zp_level_spec_for(index);
+		zp_field f;
+		memset(&f, 0, sizeof f);
+		const dd_arena_mark mark = dd_arena_save(&level);
+		if (!DD_EXPECT(t, zp_field_generate(&f, &spec, &level, &scratch)))
+		{
+			dd_arena_restore(&level, mark);
+			continue;
+		}
+		const zp_vec2* mines = f.mine_pos.p;
+		const zp_well_site* wells = f.wells.p;
+		bool apart = true, open = true, clear = true;
+		for (size_t m = 0; m < f.mine_pos.len; ++m)
+		{
+			open = open && zp_field_sample(&f, mines[m]) < -1.4f;
+			for (size_t q = m + 1; q < f.mine_pos.len; ++q)
+			{
+				apart = apart && zp_length2(zp_sub2(mines[m], mines[q])) >= 9.0f;
+			}
+			for (size_t w = 0; w < f.wells.len; ++w)
+			{
+				clear = clear && zp_length2(zp_sub2(mines[m], wells[w].pos)) >= wells[w].radius * 0.45f - 0.01f;
+			}
+		}
+		DD_EXPECT(t, apart);
+		DD_EXPECT(t, open);
+		DD_EXPECT(t, clear);
+		dd_arena_restore(&level, mark);
+	}
+	dd_arena_free(&scratch);
+	dd_arena_free(&level);
+}
+
 static const dd_test_case kSimulationCases[] = {
 	{"starts_on_title_in_silence", starts_on_title_in_silence},
 	{"mute_key_toggles_mute", mute_key_toggles_mute},
@@ -657,6 +726,8 @@ static const dd_test_case kSimulationCases[] = {
 	{"refused_flight_is_called_off", refused_flight_is_called_off},
 	{"refused_frame_is_drawn_short", refused_frame_is_drawn_short},
 	{"refused_init_leaves_nothing", refused_init_leaves_nothing},
+	{"pause_holds_the_flight_clock", pause_holds_the_flight_clock},
+	{"mines_start_apart_open_and_out_of_wells", mines_start_apart_open_and_out_of_wells},
 };
 
 const dd_test_suite zp_simulation_suite = {"simulation", kSimulationCases,

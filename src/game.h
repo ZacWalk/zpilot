@@ -285,6 +285,8 @@ typedef struct zp_game
 	zp_shock shocks[ZP_SHOCKS];
 
 	float time;
+	float
+		sim_time; /* the flight's simulated seconds: advances only with physics steps, so a pause or a menu does not move it */
 	float msg_time;
 	char msg[96]; /* the HUD's message: copied, since a message may be formatted */
 	const char* new_threat;

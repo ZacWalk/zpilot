@@ -1314,11 +1314,15 @@ static void render_grid(zp_game* g)
 		             zp_v2(w * 0.5f, 90 * s), 13 * s, ink_red(), 1.1f * s, false);
 	}
 
+	/* The cards take the width, unless the rows and the detail strip under them would then run off the bottom: a wide,
+	   short window sizes them by its height instead. */
 	const float pad = 13 * s;
-	const float card_w = (w * 0.88f) / (float)ZP_PLANET_COLS - pad;
+	const float y0 = h * 0.135f;
+	const float detail_h = 80 * s;
+	const float fit_h = ((h - y0 - detail_h) / (float)ZP_PLANET_ROWS - pad) / 0.66f;
+	const float card_w = zp_maxf(1.0f, zp_minf((w * 0.88f) / (float)ZP_PLANET_COLS - pad, fit_h));
 	const float card_h = card_w * 0.66f;
 	const float x0 = (w - (card_w + pad) * (float)ZP_PLANET_COLS + pad) * 0.5f;
-	const float y0 = h * 0.135f;
 
 	for (int32_t i = 0; i < ZP_PLANET_COUNT; ++i)
 	{

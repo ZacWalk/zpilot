@@ -12,7 +12,7 @@
    discarded when this moves. */
 enum
 {
-	ZP_GEN_VERSION = 6
+	ZP_GEN_VERSION = 7
 };
 
 /* The planet grid: one row per star system, seven planets across. */

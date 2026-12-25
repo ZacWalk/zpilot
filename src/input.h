@@ -36,6 +36,9 @@ typedef struct zp_keys
 /* A key goes down: it is held, and pressed unless it already was. */
 void zp_keys_down(zp_keys* k, uint16_t code);
 void zp_keys_up(zp_keys* k, uint16_t code);
+/* The step reads the keyboard: code is held now or not. A key that goes down counts as pressed unless chord is set - Alt
+   is held, and the window's menus own Alt's chords - and is then only held, so letting Alt go does not press it. */
+void zp_keys_sample(zp_keys* k, uint16_t code, bool held, bool chord);
 /* The step is over: what was pressed is spent; what is held stays. */
 void zp_keys_next_step(zp_keys* k);
 /* The keyboard was lost: every key the application holds lets go. */
